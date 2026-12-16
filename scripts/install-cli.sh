@@ -22,6 +22,10 @@ fi
 if [[ $mode == install ]]; then
   (
     cd "$root"
+    runtime=$HOME/.local/share/dsh-cli/runtime/node_modules/.bin
+    if [[ -x "$runtime/node" ]]; then
+      export PATH="$runtime:$PATH"
+    fi
     if command -v pnpm >/dev/null; then manager=(pnpm)
     elif command -v corepack >/dev/null; then manager=(corepack pnpm)
     else echo 'Install the pnpm version in package.json or use Corepack.' >&2; exit 2

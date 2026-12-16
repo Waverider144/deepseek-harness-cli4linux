@@ -21,4 +21,9 @@ _dsh_linux_cli_complete() {
         '*:prompt:_files'
 }
 (( $+_comps[deepseek] )) || compdef _dsh_linux_cli_complete deepseek
-(( $+_comps[dsh] )) || compdef _dsh_linux_cli_complete dsh
+# compinit registers _dsh for Distributed Shell even when it isn't installed.
+# Replace that default only when PATH resolves to this checkout's launcher.
+if (( ! $+_comps[dsh] )) || [[ ${_comps[dsh]} == _dsh && -n ${commands[dsh]-} &&
+    ${commands[dsh]:A} == ${${(%):-%N}:A:h:h}/dsh ]]; then
+    compdef _dsh_linux_cli_complete dsh
+fi

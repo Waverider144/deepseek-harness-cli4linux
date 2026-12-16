@@ -8,8 +8,15 @@ Run `dsh cli` or `deepseek` in a project to explore code, edit files and run tes
 
 Work from the root of this checkout. Install Bash, Git, a C compiler, Node.js with Node-API headers and pnpm. [package.json](../package.json) specifies the supported versions, currently Node.js 24.22.3 through the latest 24.x or 26.13.1 and newer, and pnpm 11.28.5. Keep Node.js TypeScript stripping enabled. See the [development guide](development.md).
 
+If your project uses an older Node.js, you can install private tools for this CLI. The following optional command is for Linux x86-64 with glibc and npm. The installer uses these tools during the build. The launcher runs the private Node.js directly, so your shell and project commands keep their existing `PATH`.
+
 ```sh
-node --version
+npm install --prefix "$HOME/.local/share/dsh-cli/runtime" --no-save --ignore-scripts --no-audit --no-fund node-linux-x64@24.22.3 pnpm@11.28.5
+```
+
+Build and install the commands from the checkout.
+
+```sh
 ./scripts/install-cli.sh
 export PATH="$HOME/.local/bin:$PATH"
 command -v dsh
@@ -30,7 +37,17 @@ pnpm run build:cli
 
 ### Configure credentials
 
-The CLI uses the Harness credential service and model provider settings. For an official API key, read it silently in Bash or Zsh to keep the value out of command history. Skip this step if the credential service already has your key.
+The CLI uses the Harness credential service and model provider settings. Skip this step if your key is already configured. To use a DeepSeek API key across terminals, prepare a private file under your Harness home.
+
+```sh
+mkdir -p "${DSH_HOME:-$HOME/.dsh}"
+touch "${DSH_HOME:-$HOME/.dsh}/.env"
+chmod 600 "${DSH_HOME:-$HOME/.dsh}/.env"
+```
+
+Open `~/.dsh/.env` (or `$DSH_HOME/.env` if configured) in a local editor. Add or replace the `DEEPSEEK_API_KEY=<your key>` line, replacing the entire placeholder with your key. Save the file and restart the CLI. Keep the key out of prompts and logs.
+
+For just the current shell, read the key silently in Bash or Zsh to keep it out of command history.
 
 ```sh
 printf 'DEEPSEEK_API_KEY > '
@@ -60,7 +77,7 @@ Press Enter to submit or end a line with `\` and press Enter to continue. The ar
 | Command | Action |
 |---|---|
 | `/help` | List commands and shortcuts. |
-| `/status` | Show working directory, model, permissions and session ID. |
+| `/status` | Show working directory, model, permissions, session ID and MCP connections. |
 | `/model`, `/model [provider:]id` | List providers or change the model. A bare ID keeps the current provider. |
 | `/usage` | Show cumulative input, output and cache usage reported by the provider for this session. |
 | `/sessions` | List CLI conversations in this directory by most recent human prompt. |
@@ -104,6 +121,8 @@ The default `workspace-write` policy permits writes in the workspace and sandbox
 
 `dsh cli` loads [dsh-base](../packages/bundle/base/README.md) and [cli-app](../packages/bundle/cli-app/README.md). Cordis assembles plugins. The terminal plugin uses Node.js readline, passes user messages to the existing Agent, subscribes to stream and tool events, and uses the Harness session, approval and usage services. File tools supply applied changes. Bash can run Git and tests. Subagents and [MCP](../packages/mcp/mcp-manager/README.md) depend on the enabled plugins and configured servers.
 
+The CLI waits up to five seconds for configured MCP servers to finish their first connection attempt. A slow server can still add tools to later turns. Check connection states with `/status` or `--verbose`.
+
 Put personal settings in `$DSH_HOME/profiles/cli/cordis.patch.yml` and restart the terminal after edits. The example limits recalled prompts and lines in a change preview. Set either value to `0` to disable that feature. Session records are still saved when recall is off.
 
 ```yaml
@@ -138,7 +157,7 @@ source scripts/completions/dsh.zsh
 
 ## Uninstall and maintain
 
-Uninstall from the original checkout. The script removes only links to this checkout. It keeps the user directory, credentials, sessions and other installations.
+Uninstall from the original checkout. The script removes only links to this checkout. It keeps the optional private runtime in `~/.local/share/dsh-cli/runtime`, credentials, sessions and other installations.
 
 ```sh
 ./scripts/install-cli.sh --uninstall

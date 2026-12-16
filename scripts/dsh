@@ -9,4 +9,11 @@ fi
 if [[ ${0##*/} == deepseek ]]; then
   set -- cli "$@"
 fi
-exec node "$root/apps/cli/lib/bin.js" "$@"
+# Select the optional user runtime for the launcher only. Shell tools keep
+# the caller's PATH, including the project's own Node.js version.
+runtime=${HOME:-}/.local/share/dsh-cli/runtime/node_modules/.bin
+interpreter=node
+if [[ -n ${HOME:-} && -x "$runtime/node" ]]; then
+  interpreter=$runtime/node
+fi
+exec "$interpreter" "$root/apps/cli/lib/bin.js" "$@"

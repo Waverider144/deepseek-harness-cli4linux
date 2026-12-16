@@ -8,8 +8,15 @@
 
 在本仓库根目录安装。准备 Bash、Git、C 编译器、带 Node-API 开发头文件的 Node.js 和 pnpm。版本以 [package.json](../package.json) 为准，当前支持 Node.js 24.22.3 至 24.x 最新版或 26.13.1 及以上版本，使用 pnpm 11.28.5。保留 Node.js 的 TypeScript 类型剥离功能。详见[开发指南](development.zh.md)。
 
+如果项目使用旧版 Node.js，可以为 CLI 单独安装工具链。以下可选命令适用于使用 glibc 且装有 npm 的 Linux x86-64。安装器在构建时使用这套工具，启动器直接执行独立的 Node.js，保留终端和项目命令原有的 `PATH`。
+
 ```sh
-node --version
+npm install --prefix "$HOME/.local/share/dsh-cli/runtime" --no-save --ignore-scripts --no-audit --no-fund node-linux-x64@24.22.3 pnpm@11.28.5
+```
+
+在仓库根目录构建并安装命令。
+
+```sh
 ./scripts/install-cli.sh
 export PATH="$HOME/.local/bin:$PATH"
 command -v dsh
@@ -30,7 +37,17 @@ pnpm run build:cli
 
 ### 配置凭据
 
-CLI 沿用 Harness 凭据服务和模型提供商设置。使用官方 API 密钥时，可在 Bash 或 Zsh 中静默读取，让密钥值避开命令历史。已在凭据服务中配置的用户可直接启动。
+CLI 沿用 Harness 凭据服务和模型提供商设置。已配置密钥的用户可直接启动。要让多个终端共用 DeepSeek 开放平台密钥，先在 Harness 用户目录中准备一个仅本人可读写的文件。
+
+```sh
+mkdir -p "${DSH_HOME:-$HOME/.dsh}"
+touch "${DSH_HOME:-$HOME/.dsh}/.env"
+chmod 600 "${DSH_HOME:-$HOME/.dsh}/.env"
+```
+
+用本机编辑器打开 `~/.dsh/.env`（如设置了 `DSH_HOME`，则打开 `$DSH_HOME/.env`）。添加或替换 `DEEPSEEK_API_KEY=<你的密钥>` 这一行，把尖括号和其中的文字一起换成实际密钥。保存文件后重启 CLI。请勿把密钥粘贴到对话或日志中。
+
+如果只想在当前终端使用，可以在 Bash 或 Zsh 中静默读取密钥，让密钥值避开命令历史。
 
 ```sh
 printf 'DEEPSEEK_API_KEY > '
@@ -60,7 +77,7 @@ deepseek --resume "$SESSION_ID"
 | 命令 | 作用 |
 |---|---|
 | `/help` | 列出命令和快捷键。 |
-| `/status` | 查看工作目录、当前模型、权限和会话 ID。 |
+| `/status` | 查看工作目录、当前模型、权限、会话 ID 和 MCP 连接状态。 |
 | `/model`、`/model [provider:]id` | 查看提供商或切换模型。省略提供商时沿用当前提供商。 |
 | `/usage` | 查看当前会话累计输入、输出和缓存用量，数值来自模型提供商。 |
 | `/sessions` | 按最近一次用户输入时间列出本目录有对话的 CLI 会话。 |
@@ -104,6 +121,8 @@ git diff | deepseek --json "审查变更" >review.json
 
 `dsh cli` 加载 [dsh-base](../packages/bundle/base/README.zh.md) 和 [cli-app](../packages/bundle/cli-app/README.zh.md)。Cordis 负责组装插件。终端插件用 Node.js readline 管理输入，把用户消息交给原有 Agent，订阅流式输出和工具事件，使用官方会话存储、审批与用量服务。文件工具提供已应用的差异，Bash 可运行 Git 和测试。子 Agent 和 [MCP](../packages/mcp/mcp-manager/README.zh.md) 能力取决于已启用的插件及服务端配置。
 
+CLI 最多等待 5 秒，让已配置的 MCP 服务器完成首次连接尝试。连接较慢的服务器仍可在后续对话中提供工具。使用 `/status` 或 `--verbose` 查看连接状态。
+
 将个性化设置放在 `$DSH_HOME/profiles/cli/cordis.patch.yml`，修改后重新启动。以下示例限制可回填的提示词和变更预览的行数。分别设为 `0` 可关闭对应功能。关闭回填仍会保存官方会话记录。
 
 ```yaml
@@ -138,7 +157,7 @@ source scripts/completions/dsh.zsh
 
 ## 卸载和维护
 
-在安装时使用的仓库根目录执行卸载。脚本只移除指向此检出目录的链接，保留用户目录、凭据、会话和其他安装。
+在安装时使用的仓库根目录执行卸载。脚本只移除指向此检出目录的链接，保留 `~/.local/share/dsh-cli/runtime` 中可选的独立工具链、凭据、会话和其他安装。
 
 ```sh
 ./scripts/install-cli.sh --uninstall
