@@ -31,7 +31,8 @@ export const COMMANDS = {
  * @returns Cumulative usage including earlier processes when the meter is mounted.
  */
 export function usage(ctx: Context, agent: Agent): TokenUsageProjection | undefined {
-  return ctx.sessionProjections.snapshot(agent.session, ['tokenUsage']).values.tokenUsage
+  const snapshot = ctx.sessionProjections.getProjections(agent.session, ['tokenUsage'])
+  return 'error' in snapshot ? undefined : snapshot.values.tokenUsage
 }
 
 /**
@@ -90,10 +91,11 @@ export async function command(ctx: Context, agent: Agent, text: string, cwd: str
     case '/resume':
       return { kind: 'open', resume: value ?? '' }
     case '/sessions': {
-      const rows = await sessions(ctx, cwd, signal)
+      const rows = await sessions(ctx, cwd, signal, 'list')
       if (!rows.length) process.stderr.write('No saved CLI sessions here\n')
-      for (const { id, time } of rows) {
-        process.stderr.write(`${id === agent.id ? '*' : ' '} ${new Date(time).toLocaleString()}  ${diagnostic(id)}\n`)
+      for (const { id, time, title } of rows) {
+        const summary = title ? `  ${diagnostic(title).slice(0, 80)}` : ''
+        process.stderr.write(`${id === agent.id ? '*' : ' '} ${new Date(time).toLocaleString()}  ${diagnostic(id)}${summary}\n`)
       }
       break
     }

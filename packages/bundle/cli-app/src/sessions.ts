@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { SANDBOX_MODES } from '@deepseek-ai/dsh-sandbox-policy'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { UsageError } from './options.ts'
@@ -36,24 +37,43 @@ function local(header: SessionHeader, cwd: string): boolean {
   return header.cwd === cwd && header.origin === undefined && !header.isSeeded
 }
 
+const identity = ['agentPreset', 'workingDirectory', 'workingDirectoryHost'] as const
+const recency = [...identity, 'sessionListMetadata'] as const
+const summary = [...recency, 'title'] as const
+
+async function metadata(ctx: Context, header: SessionHeader, signal: AbortSignal, mode: 'list' | 'resume') {
+  const keys = mode === 'list' ? summary : recency
+  // Checkpoints can lag the log. Only use them to display the list, never
+  // to select the most recent conversation or decide whether it can open.
+  if (mode === 'list' && !ctx.sessions.get(header.id)) {
+    const cached = ctx.sessionProjections.getProjectionsFromCache(header, keys)?.values
+    if (cached?.sessionListMetadata?.lastPromptAt != null && identity.every(key => key in cached)) return cached
+  }
+  using observed = await ctx.sessionQuery.observeSession(header.id, { signal, projectionMode: 'none' })
+  const snapshot = ctx.sessionProjections.getProjections(observed.data, keys)
+  if ('error' in snapshot) throw snapshot.error
+  return snapshot.values
+}
+
 /**
  * Use the query service's blankness and human-prompt metadata, so opening an empty
  * prompt does not displace a useful conversation as the most recent Session.
  * @param ctx - CLI services.
  * @param cwd - Canonical project path.
  * @param signal - Cancellation of the read.
+ * @param mode - Display the list or identify the latest prompt for resumption.
  * @returns CLI Sessions ordered by their last human prompt.
  */
-export async function sessions(ctx: Context, cwd: string, signal: AbortSignal) {
+export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, mode: 'list' | 'resume') {
   const records = await ctx.sessionQuery.listSessions(signal)
-  const result: { id: SessionId; time: number }[] = []
+  const result: { id: SessionId; time: number; title: string | null }[] = []
   for (const { header } of records) {
+    signal.throwIfAborted()
     if (!header.id.startsWith('cli-') || !local(header, cwd)) continue
-    using observed = await ctx.sessionQuery.observeSession(header.id, { signal })
-    const values = observed.projections?.values
-    if (values?.agentPreset !== null || values.workingDirectory !== cwd) continue
+    const values = await metadata(ctx, header, signal, mode)
+    if (values.agentPreset !== null || values.workingDirectory !== cwd || values.workingDirectoryHost) continue
     const time = values.sessionListMetadata?.lastPromptAt
-    if (time != null) result.push({ id: header.id, time })
+    if (time != null) result.push({ id: header.id, time, title: values.title ?? null })
   }
   return result.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id))
 }
@@ -79,15 +99,17 @@ export async function openSession(ctx: Context, cwd: string, resume: string | un
       setup: scope => { installModelSelection(scope) },
     })
   }
-  const id = resume || (await sessions(ctx, cwd, signal))[0]?.id
+  const id = resume || (await sessions(ctx, cwd, signal, 'resume'))[0]?.id
   if (!id) throw new UsageError('No previous CLI session in this workspace')
   if (!/^[\w-]+$/u.test(id)) throw new UsageError('Invalid session id')
   const sessionId = brandString<SessionId>(id)
   if (ctx.agents.get(sessionId)) throw new UsageError('Session already open')
   const incompatible = (): UsageError => new UsageError(`Session ${id} is not a standalone session in this workspace`)
-  using observed = await ctx.sessionQuery.observeSession(sessionId, { signal })
-  const values = observed.projections?.values
-  if (!local(observed.header, cwd) || values?.agentPreset !== null || values.workingDirectory !== cwd) throw incompatible()
+  using observed = await ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
+  const snapshot = ctx.sessionProjections.getProjections(observed.data, identity)
+  if ('error' in snapshot) throw snapshot.error
+  const { values } = snapshot
+  if (!local(observed.header, cwd) || values.agentPreset !== null || values.workingDirectory !== cwd || values.workingDirectoryHost) throw incompatible()
   return ctx.agents.resume({
     resumeSessionId: sessionId, agentOptions: defaults, signal,
     setup(scope, agent) {

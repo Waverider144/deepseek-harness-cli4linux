@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -72,6 +73,11 @@ def batch():
     assert "--unknown" in task("--unknown", code=2)["error"]
     assert task("--model", "wrong:unknown", "task", code=2)["error"]
     assert task("--cwd", "absent", "task", code=2)["error"]
+    untrusted = workspace / "untrusted"
+    untrusted.mkdir()
+    (untrusted / ".env").write_text("DSH_PERMISSION_MODE=danger-full-access\n")
+    assert task("--cwd", untrusted, "files", code=2)["error"]
+    assert not (untrusted / "example.txt").exists()
     assert task("--resume", "absent", "task", code=2)["error"]
     assert "DEEPSEEK_API_KEY" in task("credential", code=2)["error"]
     assert "connection reset" in task("failure", code=1)["error"]
@@ -79,6 +85,10 @@ def batch():
     assert "fixture-private-value" not in private.stderr + private.stdout
     assert "[redacted]" in json.loads(private.stdout)["error"]
     assert "Approval" in task("ask", code=1)["error"]
+    deny = workspace / "deny.yml"
+    deny.write_text("- id: approval\n  config:\n    policy: never\n")
+    denied = run("--patch", deny, "--json", "ask", code=1)
+    assert "Approval" in json.loads(denied.stdout)["error"]
     assert not (workspace / "decision.txt").exists()
     assert run(data="只用管道").stdout == "Reply test-model · 只用管道\n"
     first = task("--verbose", "--model", "fixture:other", "分析", data="松树\n🌲")
@@ -149,7 +159,7 @@ def interactive(resume=False):
         send(text + "\n")
         return prompt()
 
-    def exercise():
+    def exercise(session_id):
         assert "Reply" not in line("")
         assert "/compact" in line("/help")
         assert "No compactable history" in line("/compact")
@@ -168,7 +178,9 @@ def interactive(resume=False):
         assert "Reply other" in line("next")
         line("/clear")
         assert "remembered" in line("recall")
-        assert "cli-" in line("/sessions")
+        listing = line("/sessions")
+        assert session_id in listing and "松树" in listing, listing
+        assert task("--resume", session_id, "recall", code=1)["error"]
         assert "not found" in line("/resume absent")
         assert "remembered" in line("recall")
         line("/new")
@@ -212,20 +224,21 @@ def interactive(resume=False):
     try:
         welcome = prompt()
         assert "DeepSeek Harness CLI" in welcome and "\x1b[1;36m" not in welcome
+        session_id = re.search(r"cli-[a-f0-9-]{36}", welcome).group()
         if resume:
             send("\033[A")
             until("stored prompt")
             assert "Reply" in line("")
             send("/quit\n")
         else:
-            exercise()
+            exercise(session_id)
             send("\x04")
         while time.monotonic() < deadline:
             child, status = os.waitpid(pid, os.WNOHANG)
             if child:
                 reaped = True
                 assert os.waitstatus_to_exitcode(status) == 0, status
-                return
+                return session_id
             if select.select([fd], [], [], 0.1)[0]:
                 try:
                     os.read(fd, 65536)
@@ -241,7 +254,6 @@ def interactive(resume=False):
 
 
 if not __debug__:
-
     raise RuntimeError("Run terminal acceptance tests without Python optimization")
 
 command = sys.argv[1:]
@@ -253,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix="dsh-terminal-") as temp:
                DSH_TELEMETRY_DISABLED="1", DSH_PERMISSION_MODE="workspace-write", NO_COLOR="1")
     env.pop("DEEPSEEK_API_KEY", None)
     batch()
-    interactive()
+    previous = interactive()
     interactive(resume=True)
+    assert task("--resume", previous, "recall")["text"] == "remembered"
     print("Terminal profile passed")
