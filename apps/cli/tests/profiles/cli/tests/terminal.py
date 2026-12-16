@@ -65,6 +65,9 @@ def batch():
     assert run("--", "--cwd", "absent", "--json").stdout.endswith("--cwd absent --json\n")
     assert task("--", "--model", "unknown")["text"].endswith("--model unknown")
     assert task("--cwd=.", "here")["code"] == 0
+    for invalid in ("--patch", "--patch=", "--dump-config"):
+        usage = run(invalid, "--json", code=2)
+        assert json.loads(usage.stdout)["code"] == 2 and usage.stderr, usage
     broken = workspace / "invalid.yml"
     broken.write_text("- id: cli-app\n  config:\n    historySize: invalid\n")
     startup = run("--patch", str(broken), "--json", "skip", code=2)

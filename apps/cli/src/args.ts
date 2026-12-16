@@ -134,6 +134,7 @@ function resolveBoot(program: Command, profile: string, options: BootOptions, ar
   // cannot show what those flags would decide, and printing a tree that differs
   // from the same invocation's boot would mislead.
   if (args.length > 0) {
+    if (profile === 'cli') program.error('error: config dumps take no terminal arguments')
     program.error(`error: config dumps take no app arguments, got ${args.map(argument => JSON.stringify(argument)).join(' ')}`)
   }
   if (options.dumpConfigSchema === true) {
@@ -162,7 +163,8 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   const program: Command = new Command()
   // The app owns the JSON envelope, including --version with --json.
   const cli = first === 'cli' || first === '--profile=cli' || (first === '--profile' && argv[1] === 'cli')
-  if (!cli || !wantsJson(argv)) program.version(version, '-V, --version', 'output the version number')
+  const json = cli && wantsJson(argv)
+  if (!json) program.version(version, '-V, --version', 'output the version number')
   program
     .name('dsh')
     .usage('[--profile] <name> [options] [app-args...]\n       dsh plugin --profile <name> <pnpm-args...>')
@@ -197,6 +199,7 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       // Commander consumes a leading terminator. Keep literal prompts such as
       // `dsh cli -- --cwd other` out of both terminal option parsers.
       if (profile === 'cli' && argv[argv.length - args.length - 1] === '--') args.unshift('--')
+      if (json && !wantsJson(args)) program.error('error: a launcher option needs a value before --json')
       resolved = resolveBoot(program, profile, options, args)
     })
 
@@ -229,6 +232,12 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
     // from background compiler threads instead of deadlocking in `process.exit`.
     /* v8 ignore next -- exitOverride turns every Commander exit into CommanderError */
     if (!(error instanceof CommanderError)) throw error
+    if (cli && error.exitCode !== 0) {
+      // Commander has already diagnosed the option on stderr. The app will
+      // never start, so the launcher owns the single machine-readable result.
+      if (json) process.stdout.write(JSON.stringify({ code: 2, text: '', error: 'Invalid launcher arguments. See dsh --help.' }) + '\n')
+      return { mode: 'exit', exitCode: 2 }
+    }
     return { mode: 'exit', exitCode: error.exitCode }
   }
   /* v8 ignore next -- an action resolves or Commander throws */

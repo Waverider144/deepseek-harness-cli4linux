@@ -277,4 +277,11 @@ describe('terminal launch arguments', () => {
   it.each([['--cwd'], ['--cwd='], ['--cwd', '--json'], ['--cwd=a', '--cwd', 'b']])('rejects invalid workspace arguments %s', (...args) => {
     expect(() => terminalWorkspace(args)).toThrow('--cwd')
   })
+
+  it('uses the terminal usage status for launcher errors only on the cli profile', () => {
+    expect(exitCode(['cli', '--patch'])).toBe(2)
+    expect(exitCode(['--profile', 'cli', '--patch', '--json'])).toBe(2)
+    expect(exitCode(['cli', '--dump-config', '--json'])).toBe(2)
+    expect(exitCode(['headless', '--patch'])).toBe(1)
+  })
 })
