@@ -69,6 +69,7 @@ export function prepareShellActivity(
   try {
     if (shell === 'bash') {
       const rc = join(directory, 'bashrc')
+      const busy = quote(`$(builtin printf '%s:%s:busy' "$__dsh_shell_pid" "$__dsh_shell_sequence" >| ${state})`)
       writeFileSync(rc, [
         '[[ ! -r ~/.bashrc ]] || builtin source ~/.bashrc',
         'if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) && [[ ! $(declare -p PROMPT_COMMAND PS0 2>/dev/null) =~ declare\\ -[^[:space:]]*r ]]; then',
@@ -89,7 +90,9 @@ export function prepareShellActivity(
         '  else',
         '    PROMPT_COMMAND="${PROMPT_COMMAND}"$\'\\n\'"__dsh_shell_idle"',
         '  fi',
-        `  PS0+=${quote(`$(builtin printf '%s:%s:busy' "$__dsh_shell_pid" "$__dsh_shell_sequence" >| ${state})`)}`,
+        // A terminal's PS0 may end in ESC + backslash. Appending a substitution
+        // there escapes its dollar sign and prints the private command verbatim.
+        `  PS0=${busy}"\${PS0-}"`,
         'fi',
         '',
       ].join('\n'), { mode: 0o600, flag: 'wx' })
@@ -97,6 +100,10 @@ export function prepareShellActivity(
     }
     writeFileSync(join(directory, '.zshenv'), [
       env.ZDOTDIR === undefined ? 'unset ZDOTDIR' : `ZDOTDIR=${quote(env.ZDOTDIR)}`,
+      // The Linux source runner can exec Zsh with an exited compiler child.
+      // Reap it before user startup can create jobs. Even a zombie counts
+      // towards the systemd scope's task total until its parent collects it.
+      ...(platform === 'linux' ? ['builtin jobs -p >| /dev/null'] : []),
       '[[ ! -r ${ZDOTDIR:-$HOME}/.zshenv ]] || builtin source "${ZDOTDIR:-$HOME}/.zshenv"',
       'typeset -g __dsh_shell_pid=$$ __dsh_shell_sequence=0',
       '__dsh_shell_activity() {',
@@ -114,8 +121,12 @@ export function prepareShellActivity(
       '__dsh_shell_busy() { __dsh_shell_activity busy }',
       '__dsh_shell_init() {',
       '  autoload -Uz add-zle-hook-widget add-zsh-hook',
-      '  add-zle-hook-widget line-init __dsh_shell_idle',
-      '  add-zle-hook-widget line-finish __dsh_shell_busy',
+      // On a minimal system the first precmd can run before the editor loads.
+      // add-zle-hook-widget needs the module already present to register hooks.
+      '  if [[ -o zle ]] && zmodload zsh/zle; then',
+      '    add-zle-hook-widget line-init __dsh_shell_idle',
+      '    add-zle-hook-widget line-finish __dsh_shell_busy',
+      '  fi',
       '  add-zsh-hook preexec __dsh_shell_busy',
       '  precmd_functions=(${precmd_functions:#__dsh_shell_init})',
       '}',

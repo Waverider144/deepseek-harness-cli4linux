@@ -53,7 +53,7 @@ it('supports an unset original ZDOTDIR and removes private files on disposal', (
   expect(existsSync(activity.env.ZDOTDIR!)).toBe(false)
 })
 
-it('restores a quoted original ZDOTDIR before sourcing user startup files', () => {
+it('restores a quoted ZDOTDIR and reaps Linux bootstrap children before user startup', () => {
   const env = Object.freeze({ ZDOTDIR: "/shell config/user's $settings", OTHER: 'preserved' })
   const activity = prepareShellActivity(spec, env, 'linux')!
   cleanups.push(() => { activity.dispose() })
@@ -61,8 +61,9 @@ it('restores a quoted original ZDOTDIR before sourcing user startup files', () =
   expect(directory).not.toBe(env.ZDOTDIR)
   expect(activity.env).toEqual({ ...env, ZDOTDIR: directory })
   expect(activity.argv).toEqual(spec.argv)
-  expect(readFileSync(join(directory, '.zshenv'), 'utf8').split('\n').slice(0, 2)).toEqual([
+  expect(readFileSync(join(directory, '.zshenv'), 'utf8').split('\n').slice(0, 3)).toEqual([
     "ZDOTDIR='/shell config/user'\\''s $settings'",
+    'builtin jobs -p >| /dev/null',
     '[[ ! -r ${ZDOTDIR:-$HOME}/.zshenv ]] || builtin source "${ZDOTDIR:-$HOME}/.zshenv"',
   ])
   activity.dispose()

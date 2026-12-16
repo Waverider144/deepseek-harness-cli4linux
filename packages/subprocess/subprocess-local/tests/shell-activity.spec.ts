@@ -70,6 +70,18 @@ async function expectActivity(h: Shell, expected: SubprocessTerminalActivity['st
 }
 
 describe.skipIf(process.platform === 'win32' || !existsSync('/bin/zsh'))('Zsh terminal activity', () => {
+  it('recognizes the first empty prompt without a global zshrc preloading ZLE', async () => {
+    const h = await shell('/bin/zsh', '', 'unsetopt globalrcs')
+    await expectActivity(h, 'idle')
+  })
+
+  it('keeps a user-disabled line editor off', async () => {
+    const h = await shell('/bin/zsh', 'unsetopt zle')
+    expect(await h.activity()).toBe('unknown')
+    await h.handle.write('print -r -- "editor:$options[zle]"\r')
+    await expect.poll(() => h.output()).toContain('editor:off')
+  })
+
   it('keeps silent foreground work, builtin loops, read, and background jobs busy until a new prompt is idle', async () => {
     const h = await shell('/bin/zsh')
     await expectActivity(h, 'idle')
@@ -135,8 +147,11 @@ describe.skipIf(process.platform === 'win32' || !existsSync('/bin/zsh'))('Zsh te
 })
 
 describe.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('Bash terminal activity', () => {
-  it('preserves scalar prompt hooks and uses unknown on shells without PS0', async () => {
-    const h = await shell('bash', "PROMPT_COMMAND='printf HOOK; # user comment'\nset -C")
+  it.each(['inherited', 'escape-terminated'])('preserves scalar hooks with %s PS0 and reports unknown on older shells', async (prompt) => {
+    // A terminal integration can end the pre-execution prompt with a literal string terminator.
+    const marker = '\x1b]133;C\x1b\\'
+    const setup = prompt === 'escape-terminated' ? `PS0='${marker}'\n` : ''
+    const h = await shell('bash', `${setup}PROMPT_COMMAND='printf HOOK; # user comment'\nset -C`)
     expect(h.output()).toContain('HOOK')
     await h.handle.write('printf "VERSION:%s\\n" "$BASH_VERSION"\r')
     await expect.poll(() => h.output()).toContain('VERSION:')
@@ -144,6 +159,8 @@ describe.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('Bash 
     const version = /VERSION:(\d+)\.(\d+)/u.exec(h.output())
     const supported = Number(version?.[1]) > 4 || Number(version?.[1]) === 4 && Number(version?.[2]) >= 4
     if (!supported) { expect(await h.activity()).toBe('unknown'); return }
+    if (prompt === 'escape-terminated') expect(h.output()).toContain(marker)
+    expect(h.output()).not.toContain('$(builtin printf')
     await expectActivity(h, 'idle')
     for (const command of ['sleep 600', 'while :; do :; done', 'read answer']) {
       await h.handle.write(`${command}\r`)
