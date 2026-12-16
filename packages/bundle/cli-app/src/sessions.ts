@@ -7,7 +7,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SANDBOX_MODES } from '@deepseek-ai/dsh-sandbox-policy'
-import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-query'
@@ -33,8 +33,11 @@ export function chooseModel(ctx: Context, current: ModelSelection, value: string
   return { provider, model }
 }
 
-function local(header: SessionHeader, cwd: string): boolean {
-  return header.cwd === cwd && header.origin === undefined && !header.isSeeded
+function local(header: SessionHeader): boolean {
+  // After /cd the header still names the original directory. Check the committed
+  // workingDirectory projection for both discovery and admission under the lease.
+  return header.cwd !== undefined && header.origin === undefined
+    && (!header.isSeeded || header.id.startsWith('cli-fork-'))
 }
 
 const identity = ['agentPreset', 'workingDirectory', 'workingDirectoryHost'] as const
@@ -70,7 +73,7 @@ export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, m
   const result: SessionRow[] = []
   for (const { header } of records) {
     signal.throwIfAborted()
-    if (!header.id.startsWith('cli-') || !local(header, cwd)) continue
+    if (!header.id.startsWith('cli-') || !local(header)) continue
     const values = await metadata(ctx, header, signal, mode)
     if (values.agentPreset !== null || values.workingDirectory !== cwd || values.workingDirectoryHost) continue
     const time = values.sessionListMetadata?.lastPromptAt
@@ -102,7 +105,7 @@ export async function openSession(
       setup: (scope) => { installModelSelection(scope) },
     })
   }
-  const id = resume || (await sessions(ctx, cwd, signal, 'resume'))[0]?.id
+  const id = resume || (await sessions(ctx, cwd, signal, 'resume')).find(row => !ctx.agents.get(row.id))?.id
   if (!id) throw new UsageError('No previous CLI session in this workspace')
   if (!/^[\w-]+$/u.test(id)) throw new UsageError('Invalid session id')
   const sessionId = brandString<SessionId>(id)
@@ -114,14 +117,14 @@ export async function openSession(
     const snapshot = ctx.sessionProjections.getProjections(observed.data, identity)
     if ('error' in snapshot) throw snapshot.error
     const { values } = snapshot
-    if (!local(observed.header, cwd) || values.agentPreset !== null
+    if (!local(observed.header) || values.agentPreset !== null
       || values.workingDirectory !== cwd || values.workingDirectoryHost) throw incompatible()
   }
   return ctx.agents.resume({
     resumeSessionId: sessionId, agentOptions: defaults, signal,
     setup(scope, agent) {
       const { session } = agent
-      if (!local(session.header, cwd) || ctx.agentPresets.presetForSession(session) !== null
+      if (!local(session.header) || ctx.agentPresets.presetForSession(session) !== null
         || ctx.workingDirectory.get(session) !== cwd || ctx.workingDirectory.host(session)) throw incompatible()
       const sandbox = ctx.sandboxPolicy
       const override = sandbox.overrideOf(session)
@@ -131,6 +134,33 @@ export async function openSession(
       if (model !== undefined) agent.model.select(chooseModel(ctx, agent.model.current() ?? defaults, model))
       installModelSelection(scope)
     },
+  })
+}
+
+/**
+ * Fork an idle CLI conversation with the official persisted Session seed. The
+ * caller keeps ownership of the original until the new handle is ready.
+ * @param ctx - Application services.
+ * @param agent - Source root.
+ * @param signal - User cancellation.
+ * @returns A new, independently writable root in the current workspace.
+ */
+export async function forkSession(ctx: Context, agent: Agent, signal: AbortSignal): Promise<AgentHandle> {
+  const boundary = ctx.agents.turnBoundaryOf(agent.session)
+  if (agent.status !== 'idle' || !boundary.lastTurn || boundary.openTurnStartSeq !== null) {
+    throw new UsageError('Finish a turn before using /fork')
+  }
+  await ctx.sessions.flush(agent.session)
+  using source = await ctx.sessionQuery.observeSession(agent.id, { signal, projectionMode: 'none' })
+  signal.throwIfAborted()
+  const id = brandString<SessionId>(`cli-fork-${randomUUID()}`)
+  const child = await source.data.fork(id, {
+    at: SessionSeq(source.data.seq - 1),
+    meta: { cwd: ctx.workingDirectory.get(agent.session) },
+  })
+  return await ctx.agents.createFromData(child, {
+    mode: 'create', signal, agentOptions: selection(ctx, agent),
+    setup: (scope) => { installModelSelection(scope) },
   })
 }
 

@@ -16,8 +16,16 @@ function content(message) {
 }
 
 class TerminalModel extends LlmAdapter {
+  async listModels(provider) {
+    return Promise.all(['test-model', 'reasoning'].map(model => this.resolveModel(provider, model)))
+  }
+
   async resolveModel(provider, model) {
-    return { provider, id: model, name: model, context: { contextWindow: 128000 }, defaultMaxTokens: 2048 }
+    const info = { provider, id: model, name: model, context: { contextWindow: 128000 }, defaultMaxTokens: 2048 }
+    if (model === 'reasoning') info.reasoning = {
+      efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low',
+    }
+    return info
   }
 
   async * stream({ messages, signal, model }) {
@@ -32,6 +40,14 @@ class TerminalModel extends LlmAdapter {
     if (prompt === 'credential') throw new LlmError('Set DEEPSEEK_API_KEY in your environment', 'MISSING_CREDENTIAL')
     if (messages.some(item => item.source.kind === 'agent-message' && content(item).includes('inspect-fixture-child'))) {
       text = 'offline child finished'
+    }
+    if (prompt === '/checkone hello') {
+      const skill = messages.find(message => message.source.kind === 'skill-invocation' && message.source.name === 'checkone')
+      text = skill && content(skill).includes('Fixture skill test') ? 'project skill loaded' : 'missing skill'
+    }
+    if (prompt === 'propose') {
+      if (!results.length) return yield * tool('exit_plan_mode', { plan: '# Offline plan\nRead the files.' })
+      text = results.map(content).join('\n')
     }
     if (prompt === 'mcp') {
       if (!results.length) return yield * tool('mcp__fixture__greet', { name: '松树' })

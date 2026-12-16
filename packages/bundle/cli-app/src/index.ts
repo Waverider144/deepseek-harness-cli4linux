@@ -7,12 +7,14 @@ import type {} from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-mcp-manager'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import z from '@deepseek-ai/schemastery'
-import { complete, history } from './input.ts'
+import { commandLine, complete, history } from './input.ts'
+import { Directory } from './directory.ts'
+import { catalog } from './catalog.ts'
 import { command, status, usage, usageLine } from './commands.ts'
 import { HELP, parseOptions, taskInput, UsageError, type Options } from './options.ts'
-import { openSession, releaseSession } from './sessions.ts'
+import { forkSession, openSession, releaseSession } from './sessions.ts'
 import { diagnostic, Terminal } from './terminal.ts'
-import { submit, type Result } from './turn.ts'
+import { submit, type Result, type Submission } from './turn.ts'
 
 /** Loader entry for the native terminal app. */
 export const name = 'cli-app'
@@ -43,37 +45,53 @@ function report(result: Result, json: boolean): number {
   return result.code
 }
 
-async function interact(ctx: Context, options: Options, cwd: string, initial: AgentHandle, signal: AbortSignal): Promise<void> {
+async function interact(ctx: Context, options: Options, initial: AgentHandle, signal: AbortSignal): Promise<void> {
   let handle = initial
-  const terminal = new Terminal(options, (line, signal) => complete(ctx, line, signal))
+  let directory = new Directory()
+  const cwd = (): string => ctx.workingDirectory.get(handle.agent.session)
+  const commands = (): ReadonlyMap<string, string> => catalog(ctx, handle.agent)
+  const terminal = new Terminal(options, (line, signal) => complete(ctx, cwd(), [...commands().keys()], line, signal), commands)
+  const running = (): boolean => !terminal.closed && !signal.aborted
   const close = (): void => { terminal.close() }
   signal.addEventListener('abort', close, { once: true })
   try {
-    process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  /help for commands\n')
+    const narrow = (process.stderr.columns || 80) < 64
+    process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  / for commands\n')
     terminal.replaceHistory(await history(handle.agent.session, options.historySize))
     status(ctx, handle.agent)
-    while (!terminal.closed && !signal.aborted) {
+    process.stderr.write(narrow
+      ? 'cd <path> · Esc×2 stop · Ctrl+C×2 exit\n'
+      : 'cd <path>  ·  Esc twice to interrupt  ·  Ctrl+C twice to exit\n')
+    while (running()) {
       const input = await terminal.read()
       if (!input || !input.text.trim()) continue
       const { agent } = handle
       try {
-        const text = input.text.trim()
-        if (text.startsWith('/')) {
-          const action = await command(ctx, agent, text, cwd, input.signal)
+        let submission: Submission = input.text
+        const line = commandLine(input.text)
+        if (line) {
+          const action = await command(ctx, agent, line, directory, input.signal, options)
           if (action.kind === 'exit') break
-          if (action.kind === 'open') {
-            const next = await openSession(ctx, cwd, action.resume, action.resume === undefined ? options.model : undefined, input.signal)
+          if (action.kind === 'open' || action.kind === 'fork') {
+            const next = action.kind === 'fork'
+              ? await forkSession(ctx, agent, input.signal)
+              : await openSession(ctx, cwd(), action.resume, action.resume === undefined ? options.model : undefined, input.signal)
             const previous = handle
             handle = next
+            directory = new Directory()
             await releaseSession(ctx, previous)
             terminal.replaceHistory(await history(next.agent.session, options.historySize))
             status(ctx, next.agent)
+            continue
           }
-          continue
+          if (action.kind !== 'submit') continue
+          submission = action.input
         }
-        const result = await submit(ctx, agent, input.text, input.signal, options, terminal)
-        report(result, false)
-        if (options.verbose) process.stderr.write(usageLine(usage(ctx, agent)) + '\n')
+        const result = await submit(ctx, agent, submission, input.signal, options, terminal)
+        if (running()) {
+          report(result, false)
+          if (options.verbose) process.stderr.write(usageLine(usage(ctx, agent)) + '\n')
+        }
       } catch (error) {
         if (!input.signal.aborted) process.stderr.write(`dsh: ${diagnostic(error)}\n`)
       }
@@ -117,7 +135,7 @@ async function run(ctx: Context, config: Config, signal: AbortSignal): Promise<n
     const cwd = ctx.fs.processPath(await ctx.fs.resolve('.'))
     const handle = await openSession(ctx, cwd, options.resume, options.model, signal)
     if (interactive) {
-      await interact(ctx, options, cwd, handle, signal)
+      await interact(ctx, options, handle, signal)
       return 0
     }
     const { agent } = handle

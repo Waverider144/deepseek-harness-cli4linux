@@ -70,24 +70,55 @@ deepseek --resume
 deepseek --resume "$SESSION_ID"
 ```
 
-Press Enter to submit or end a line with `\` and press Enter to continue. The arrow keys recall input. Tab completes slash commands, relative paths and file names after `@`. Completion only inserts text. Ctrl+C interrupts the current task or cancels input. Ctrl+D on an empty line exits. `NO_COLOR=1` or `--no-color` disables colors.
+Press Enter to submit. End a line with `\` and press Enter to continue. Up and Down recall input. Type `/` to browse commands, type a prefix to narrow the list, then use Up and Down to select an entry. Enter runs the selection, Tab completes it, and Esc hides the menu. Tab also completes paths and file names after `@`. Use `/help` on terminals without a menu. `NO_COLOR=1` or `--no-color` disables colors.
+
+Press **Ctrl+C twice** within two seconds to save and exit, including during a reply or approval. Press **Esc twice** within two seconds to interrupt the current task or discard a draft and return to the same conversation. Another key resets the count. Ctrl+D on an empty prompt also exits.
+
+### Change directory during a conversation
+
+Enter these lines at the CLI prompt. Use Tab after `cd ` to complete directory names, including names with spaces.
+
+```text
+pwd
+cd ..
+cd "My Project"
+/pwd
+cd -
+/cd ~/work
+```
+
+`cd` and `/cd` accept relative or absolute paths. Omit the path to go home. `cd -` switches back to the previous directory in the open session. The terminal treats the path as text and checks it before switching. A failed change leaves both directories intact.
+
+The conversation keeps its ID and context. Subsequent file operations, shell calls, path completion and the workspace write boundary follow the new directory. The parent shell, running jobs and startup environment stay unchanged. Restart in the new directory to load its `.env`. To keep projects separate, start a new conversation with `/new` after switching.
 
 ## Command reference
 
 | Command | Action |
 |---|---|
-| `/help` | List commands and shortcuts. |
-| `/status` | Show working directory, model, permissions, session ID and MCP connections. |
-| `/model`, `/model [provider:]id` | List providers or change the model. A bare ID keeps the current provider. |
-| `/usage` | Show cumulative input, output and cache usage reported by the provider for this session. |
-| `/sessions` | List CLI conversations in this directory by most recent human prompt. |
-| `/resume [id]` | Open the specified session or the latest CLI conversation here. |
-| `/new` | Start a session here and keep the previous one. |
+| `/help [command]` | Show the active commands and shortcuts or look up a command. |
+| `cd [directory]`, `/cd [directory]`, `pwd`, `/pwd` | Change or print the working directory. |
+| `/status`, `/config` | Show session details or terminal settings and sandbox scope. |
+| `/permissions [preset]` | List allowed presets or select one within the startup sandbox limit. |
+| `/model [[provider:]id]`, `/models [provider]` | Show or switch models, or list a provider's models. A bare ID keeps the current provider. |
+| `/effort [level]` | Show supported reasoning levels, choose one or use `default` to reset. |
+| `/usage`, `/context` | Show cumulative token counts or the estimated remaining context. |
+| `/sessions`, `/resume [id]` | List or open conversations here. Omit the ID for the latest other conversation. |
+| `/new`, `/fork` | Start an empty session or branch a conversation after a turn ends. |
+| `/rename <title>`, `/history [count]` | Set the title or display recent single-line prompts. |
 | `/clear` | Clear the screen and keep the session and history. |
-| `/compact` | Run the built-in command to summarize older context. This may use model credits. |
-| `/exit`, `/quit` | Close the terminal and release the session. |
+| `/diff`, `/diff --stat`, `/diff --staged` | Inspect local Git changes in a read-only sandbox. Untracked files appear by name in the default view. |
+| `/review [focus]`, `/init [focus]` | Ask the agent to review changes or prepare repository guidance in `AGENTS.md`. |
+| `/plan [message]`, `/plan off` | Enter plan mode, optionally submit a task, or leave plan mode. |
+| `/goal [objective]` | Show or set a running objective. Use `pause`, `resume`, `edit <objective>` or `clear` to manage it. |
+| `/compact` | Ask the built-in command to summarize older context. |
+| `/skills [filter]`, `/tools [filter]` | List callable skills or tools. Enter `/skill-name` with optional instructions to invoke a skill. |
+| `/mcp`, `/agents`, `/tasks` | Inspect MCP servers and tools, subagents or background jobs. |
+| `/feedback <text>` | Record feedback for the current session. |
+| `/exit`, `/quit` | Save and close the terminal. |
 
-`--resume` and `/resume` adopt standalone sessions in the same working directory. They reject subagents, sessions with an assigned preset and sessions requiring broader file permissions. After resuming, the up arrow recalls recent single-line prompts from the session without an extra history file. Both `/clear` and `/new` preserve stored sessions. Use the ID from `/status` or JSON output as `SESSION_ID` in the examples.
+The menu includes commands registered by the active plugins. Local navigation and `/diff` run without sending a prompt. Commands that submit work, including `/review`, `/init`, `/plan` with a task, goals, skills and compaction, can use model credits. Plan mode and review instructions keep the current tool permissions. For a read-only review, select `/permissions read-only` first. When the agent presents a plan, enter `y` to approve and leave plan mode or press Enter to stay in plan mode.
+
+`--resume` and `/resume` use the session's last working directory. After `cd`, run `deepseek --resume` there or supply `--cwd`. The CLI rejects subagents, sessions with an assigned preset and sessions requiring broader file permissions. The up arrow recalls recent single-line prompts from the session without an extra history file. Both `/clear` and `/new` preserve stored sessions. Use the ID from `/status` or JSON output as `SESSION_ID` in the examples.
 
 ## Single tasks and pipes
 

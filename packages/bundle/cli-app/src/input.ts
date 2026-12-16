@@ -4,8 +4,20 @@ import type { Context } from '@deepseek-ai/cordis'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { COMMANDS } from './commands.ts'
+import { expandHome } from './directory.ts'
 import { printable, redact } from './terminal.ts'
+
+/**
+ * Recognize explicit interactive commands before sending any text to the agent.
+ * @param input - Complete draft, potentially including newlines.
+ * @returns Normalized command line, or undefined for an ordinary prompt.
+ */
+export function commandLine(input: string): string | undefined {
+  const text = input.trim()
+  if (text.startsWith('/')) return text
+  if (/^(?:cd|pwd)(?:\s|$)/u.test(text)) return '/' + text
+  return undefined
+}
 
 /**
  * Recover recent single-line human prompts without writing a separate plaintext history.
@@ -22,7 +34,7 @@ export async function history(session: Session, limit: number): Promise<string[]
     if (event?.type !== 'user/message' || event.data.source.kind !== 'user') continue
     const line = extractTextContent(event.data.content)
     // Don't turn a batch prompt into a local command, or insert control characters.
-    if (line.trim() && !line.trimStart().startsWith('/') && !/[\r\n\t]/u.test(line) && redact(line) === line) {
+    if (line.trim() && !commandLine(line) && !/[\r\n\t]/u.test(line) && redact(line) === line) {
       recent.add(line)
     }
   }
@@ -32,27 +44,36 @@ export async function history(session: Session, limit: number): Promise<string[]
 /**
  * Complete slash commands, relative paths, and @file references without reading file contents.
  * @param ctx - Terminal filesystem services.
+ * @param cwd - Active Session's working directory.
+ * @param commands - Names available in this Session.
  * @param line - Text before the cursor.
  * @param signal - Current prompt lifetime.
  * @returns Matches and the exact suffix readline can replace.
  */
-export async function complete(ctx: Context, line: string, signal: AbortSignal): Promise<CompleterResult> {
-  const word = line.match(/\S*$/u)?.[0] ?? ''
-  if (line.startsWith('/')) return [Object.keys(COMMANDS).filter(command => command.startsWith(line)), line]
-  const path = word.startsWith('@') ? word.slice(1) : word
+export async function complete(
+  ctx: Context, cwd: string, commands: readonly string[], line: string, signal: AbortSignal,
+): Promise<CompleterResult> {
+  const change = /^\/?cd\s+(.*)$/u.exec(line)
+  const word = change?.[1] ?? line.match(/\S*$/u)?.[0] ?? ''
+  if (!change && line.startsWith('/')) return [commands.filter(command => command.startsWith(line)), line]
+  if (change && (word === '~' || word === '..')) return [[word + '/'], word]
+  const quote = change && /^['"]/u.test(word) ? word.slice(0, 1) : ''
+  const path = change ? word.slice(quote.length) : word.replace(/^@/u, '')
   const slash = path.lastIndexOf('/') + 1
   const directory = path.slice(0, slash)
-  const prefix = path.slice(slash)
-  const start = word.slice(0, word.length - prefix.length)
+  const fragment = path.slice(slash)
+  const unquoted = change && !quote
+  const prefix = unquoted ? fragment.replace(/\\ /gu, ' ') : fragment
   try {
-    const root = await ctx.fs.resolve('.', { signal })
-    const target = directory ? await ctx.fs.resolve(directory, { signal }) : root
-    if (!ctx.fs.contains(root, target)) return [[], word]
+    const root = await ctx.fs.resolve(cwd, { signal })
+    const base = unquoted ? expandHome(directory.replace(/\\ /gu, ' ')) : directory
+    const target = base ? await ctx.fs.resolve(base, { cwd, signal }) : root
+    if (!change && !ctx.fs.contains(root, target)) return [[], word]
     const entries = await ctx.fs.listDir(target, signal)
-    const matches = entries.filter(({ name }) => name.startsWith(prefix)
+    const matches = entries.filter(({ name, type }) => (!change || type === 'directory') && name.startsWith(prefix)
       && (!name.startsWith('.') || prefix.startsWith('.'))
       && !/[\r\n\t]/u.test(name) && printable(name) === name)
-    return [matches.map(entry => start + entry.name + (entry.type === 'directory' ? '/' : '')).sort(), word]
+    return [matches.map(entry => word + entry.name.slice(prefix.length) + (entry.type === 'directory' ? '/' : '')).sort(), word]
   } catch (error) {
     // Incomplete or unreadable paths are ordinary while editing. Other errors are actionable.
     if (!signal.aborted && !(error instanceof FsError

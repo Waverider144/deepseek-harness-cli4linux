@@ -8,9 +8,10 @@ import type {} from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter'
-import type { Options } from './options.ts'
+import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
+import { UsageError, type Options } from './options.ts'
 import { progress } from './progress.ts'
-import { diagnostic, printable, redact, type Terminal } from './terminal.ts'
+import { diagnostic, displayPath, printable, redact, type Terminal } from './terminal.ts'
 
 /** Display the operation without dumping file contents or other tool parameters. */
 function describe(call: SessionEvent<'tool/call'>['data']): string {
@@ -30,6 +31,9 @@ function describe(call: SessionEvent<'tool/call'>['data']): string {
   }
   return diagnostic(call.name)
 }
+
+/** A message, or a registered command that can start its own turn. */
+export type Submission = string | { readonly command: string }
 
 /** Final committed answer and status for one submission. */
 export interface Result {
@@ -52,7 +56,7 @@ export interface Result {
  * @returns The final answer after Session flush.
  */
 export async function submit(
-  ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, options: Options, terminal?: Terminal,
+  ctx: Context, agent: Agent, prompt: Submission, signal: AbortSignal, options: Options, terminal?: Terminal,
 ): Promise<Result> {
   const tree = ctx.get('subagents')
   const owns = (subject: Agent): boolean => subject === agent || tree?.rootOf(subject) === agent
@@ -119,7 +123,7 @@ export async function submit(
         const message = event.data.message
         const call = calls.get(message.toolCallId)
         calls.delete(message.toolCallId)
-        process.stderr.write(progress(ctx, agent, call, event.data, options, !!terminal))
+        if (!signal.aborted) process.stderr.write(progress(ctx, agent, call, event.data, options, !!terminal))
         return
       }
       case 'turn/end':
@@ -152,14 +156,38 @@ export async function submit(
     // Never use the truncated progress line as the basis for authorization.
     const description = [
       `Approval required · ${diagnostic(request.toolName)}`,
-      `Workspace · ${diagnostic(ctx.workingDirectory.get(request.agent.session))}`,
+      `Workspace · ${displayPath(ctx.workingDirectory.get(request.agent.session))}`,
       call && redact(call.arguments),
       details && diagnostic(details),
     ].filter(Boolean).join('\n')
     return terminal.approve(description, control)
   })
+  const stopQuestions = ctx.on('user-questions/request', async (request, next) => {
+    const [item] = request.questions
+    if (!terminal || request.agent !== agent || request.questions.length !== 1 || item?.intent?.kind !== 'plan-review') {
+      return next()
+    }
+    const control = request.signal ? AbortSignal.any([signal, request.signal]) : signal
+    const description = ['Plan review', redact(item.detail ?? '')].join('\n')
+    const answer = await terminal.approve(description, control, diagnostic(item.question) + ' [y/N] ')
+    control.throwIfAborted()
+    if (answer !== 'allowed-once') throw new UserQuestionError('Plan review dismissed', 'ASK_CANCELLED')
+    return { answers: [{ id: item.id, selected: [item.intent.approve] }] }
+  })
   try {
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
+    if (typeof prompt === 'string') {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
+    } else {
+      // Some commands steer the agent immediately. Start listening before dispatch.
+      const execution = await ctx.commands.execute(agent, prompt.command, [], signal)
+      if (!execution) throw new UsageError('This command is unavailable. Type /help for commands.')
+      const { result } = execution
+      if (result.kind === 'error') {
+        await ctx.sessions.flush(agent.session)
+        return { code: 1, text, error: redact(result.text) }
+      }
+      if (result.text) process.stderr.write(redact(result.text) + '\n')
+    }
     for (;;) {
       await agent.whenIdle()
       if (signal.aborted && !terminal) return { code: 130, text, error: 'Interrupted' }
@@ -170,6 +198,7 @@ export async function submit(
     if (failure) throw failure.error
     if (signal.aborted) return { code: 130, text, error: 'Interrupted' }
     if (approval.denied) return { code: 1, text, error: 'Approval required. Run dsh cli interactively to review the request.' }
+    if (!reason && typeof prompt !== 'string') return { code: 0, text }
     if (reason?.kind === 'completed') return { code: 0, text }
     if (reason?.kind === 'error') {
       const { code, message } = reason.error
@@ -184,6 +213,7 @@ export async function submit(
     }
     return { code: 1, text, error: `Turn ended · ${reason?.kind ?? 'no result'}` }
   } finally {
+    stopQuestions()
     stopAsks()
     stopErrors()
     stopEvents()

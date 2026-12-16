@@ -139,7 +139,15 @@ Examples
   deepseek --resume -- "Continue the review"
   git diff | deepseek --json "Review the changes"
 
-Type /help in the terminal. End a line with \ to continue it.
+In the terminal
+  / or /help              Browse commands, use Tab to complete
+  cd <directory> or /cd   Change directory, use cd - to return
+  pwd or /pwd             Show the working directory
+  Esc twice               Interrupt the task or discard input
+  Ctrl+C twice            Exit the CLI
+
+Press twice within 2 seconds. Ctrl+D exits on an empty line.
+End a line with \ to continue it.
 ```
 
 <a id="dsh-cua-mcp"></a>

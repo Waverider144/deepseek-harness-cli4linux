@@ -139,12 +139,13 @@ def batch():
     interrupted(True)
 
 
-def interactive(resume=False):
+def interactive(resume=False, exit_during=None, commands=False):
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(workspace)
         flags = ["--resume"] if resume else ["--no-color"]
-        os.execvpe(command[0], [*command, *flags], env)
+        terminal = "xterm-256color" if commands else "dumb"
+        os.execvpe(command[0], [*command, *flags], dict(env, TERM=terminal))
     pending = b""
     deadline = time.monotonic() + 60
 
@@ -174,9 +175,118 @@ def interactive(resume=False):
         send(text + "\n")
         return prompt()
 
+    def directories(session_id):
+        target = workspace.parent / "另一个 项目"
+        target.mkdir()
+        assert "No previous directory" in line("cd -")
+        assert str(target) in line('cd "../另一个 项目"')
+        assert str(target) in line("/pwd")
+        assert session_id in line("/status")
+        assert "remembered" in line("recall")
+        moved = line("files")
+        assert str(target) in moved and (target / "example.txt").read_text() == "秋天", moved
+        assert "directory" in line("/cd example.txt")
+        assert str(target) in line("pwd")
+        assert session_id in line("/sessions")
+        assert str(workspace) in line("/cd -")
+        assert str(target) in line("/cd " + str(target))
+        assert str(workspace) in line("cd -")
+        assert str(workspace.parent) in line("cd ..")
+        send("/cd 项\t")
+        until("目 with spaces/")
+        assert str(workspace) in line("")
+        spaced = workspace.parent / "连续  空格"
+        spaced.mkdir()
+        # A single keyboard read can include Tab and Enter. The change must
+        # wait for completion and must not put the suffix into the next prompt.
+        assert str(spaced) in line("cd ../连续\t")
+        assert str(spaced) in line("pwd")
+        assert str(workspace) in line("cd -")
+        assert str(target) in line("/cd ../另一个\\ 项\t")
+        assert str(workspace) in line("/cd -")
+        assert str(workspace) in line("pwd")
+        assert "Reply other · paste\tliteral" in line("paste\tliteral")
+        line("cd ../另\t\033\033")
+        assert str(workspace) in line("pwd")
+
+    def command_checks(session_id):
+        send("/")
+        assert "/cd " in until("Tab complete")
+        send("pw")
+        until("Tab complete")
+        send("\033[B")
+        until("▸ /pwd")
+        assert str(workspace) in line("")
+        assert "Finish a turn" in line("/fork")
+        assert "Unknown command" in line("/not-a-skill")
+        assert "workspace-write" in line("/permissions")
+        assert "preset read-only" in line("/permissions read-only")
+        assert "Sandbox      read-only" in line("/config")
+        assert "allowed preset" in line("/permission danger-full-access")
+        assert "preset workspace-write" in line("/approvals workspace-write")
+        assert "fixture:reasoning" in line("/models")
+        assert "fixture:reasoning" in line("/model reasoning")
+        assert "low, high" in line("/effort")
+        assert "Available reasoning" in line("/effort unknown")
+        assert "Effort  high" in line("/effort high")
+        assert "Effort       high" in line("/settings")
+        assert "Effort  default" in line("/effort default")
+        assert "fixture:test-model" in line("/model test-model")
+        assert "No MCP servers" in line("/mcp")
+        assert "bash" in line("/tools bash")
+        assert "No background jobs" in line("/tasks")
+        assert "No subagents" in line("/agents")
+        assert "No goal is currently set" in line("/goal")
+        assert "/checkone  Check one thing" in line("/skills checkone")
+        assert "project skill loaded" in line("/checkone hello")
+
+        staged = line("/diff --staged")
+        assert "+original line" in staged and "+edited line" not in staged, staged
+        assert "file changed" in line("/diff --stat")
+        diff = line("/diff")
+        assert "+edited line" in diff and "?? example.txt" in diff, diff
+        assert "Use /diff" in line("/diff ; touch injected")
+        assert not (workspace / "injected").exists()
+        assert "Review the current Git changes" in line("/review focus")
+        assert "Create or update AGENTS.md" in line("/init")
+        assert "Reply test-model · 计划一下" in line("/plan 计划一下")
+        assert "Plan mode off" in line("/plan off")
+        assert "Plan mode on" in line("/plan")
+        for decision in ("\n", "\033\033", "y\n"):
+            send("propose\n")
+            assert "# Offline plan" in until("Approve this plan and leave plan mode? [y/N]")
+            send(decision)
+            output = prompt()
+            if decision == "\033\033":
+                assert "Interrupted" in output, output
+            assert "Plan mode    " + ("off" if decision == "y\n" else "on") in line("/config")
+
+        assert "Reply" in line("松树")
+        assert "松树" in line("/history 1")
+        assert "128000" in line("/context")
+        assert "Title  原会话" in line("/rename 原会话")
+        fork_id = re.search(r"cli-fork-[a-f0-9-]{36}", line("/fork")).group()
+        assert "remembered" in line("recall")
+        assert "Title  分支" in line("/rename 分支")
+        assert session_id in line("/switch " + session_id)
+        listing = line("/sessions")
+        assert "原会话" in listing and "分支" in listing, listing
+        assert fork_id in line("/resume " + fork_id)
+        target = workspace.parent / "另一个 项目"
+        send("/cd\t../另\t")
+        until("一个 项目/")
+        assert str(target) in line("")
+        assert str(target) in line("/config")
+        assert session_id not in line("/sessions")
+        assert "remembered" in line("recall")
+        return fork_id
+
     def exercise(session_id):
         assert "Reply" not in line("")
-        assert "/compact" in line("/help")
+        available = line("/help")
+        assert all(name in available for name in ("/cd", "/compact", "/plan", "/feedback", "/goal"))
+        expected = Path(__file__).parent / "expected" / "help-cd.txt"
+        assert line("/help cd").replace("\r", "").partition("\n")[2] == expected.read_text()
         assert "No compactable history" in line("/compact")
         assert "fixture:test-model" in line("/model")
         assert "Unknown command" in line("/missing")
@@ -193,6 +303,7 @@ def interactive(resume=False):
         assert "Reply other" in line("next")
         line("/clear")
         assert "remembered" in line("recall")
+        directories(session_id)
         listing = line("/sessions")
         assert session_id in listing and "松树" in listing, listing
         assert task("--resume", session_id, "recall", code=1)["error"]
@@ -207,9 +318,18 @@ def interactive(resume=False):
         send("wait\n")
         until("interruptible")
         send("\x03")
-        prompt()
+        until("Ctrl+C again")
+        send("\033")
+        until("Esc again")
+        send("\033")
+        assert "Interrupted" in prompt()
         assert "Reply" in line("after interrupt")
-        for decision in ("\n", "\x03", "y\n"):
+        send("wait\n")
+        until("interruptible")
+        send("\033\033")
+        assert "Interrupted" in prompt()
+        assert "forgotten" in line("recall")
+        for decision in ("\n", "\033\033", "y\n"):
             send("ask\n")
             question = until("Allow once? [y/N]")
             assert "decision.txt" in question and "danger-full-access" in question, question
@@ -240,7 +360,25 @@ def interactive(resume=False):
         welcome = prompt()
         assert "DeepSeek Harness CLI" in welcome and "\x1b[1;36m" not in welcome
         session_id = re.search(r"cli-[a-f0-9-]{36}", welcome).group()
-        if resume:
+        if commands:
+            session_id = command_checks(session_id)
+            send("/exit\n")
+        elif exit_during:
+            if exit_during == "approval":
+                send("ask\n")
+                until("Allow once? [y/N]")
+            if exit_during == "stream":
+                send("wait\n")
+                until("interruptible")
+            if exit_during == "draft":
+                send("draft\x03")
+                until("Ctrl+C again")
+                prompt()
+                send(" kept\n")
+                assert "Reply test-model · draft kept" in prompt()
+            send("\x03\x03")
+            until("Ctrl+C again")
+        elif resume:
             send("\033[A")
             until("stored prompt")
             assert "Reply" in line("")
@@ -282,5 +420,20 @@ with tempfile.TemporaryDirectory(prefix="dsh-terminal-") as temp:
     batch()
     previous = interactive()
     interactive(resume=True)
+    interactive(exit_during="stream")
+    interactive(exit_during="draft")
     assert task("--resume", previous, "recall")["text"] == "remembered"
+    interactive(exit_during="approval")
+    skill = workspace / ".agents" / "skills" / "checkone"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: checkone\ndescription: Check one thing\n---\n\nFixture skill test.\n")
+    changes = workspace / "changes.txt"
+    changes.write_text("original line\n")
+    subprocess.run(["git", "add", "changes.txt"], check=True, cwd=workspace, env=env, timeout=10)
+    changes.write_text("edited line\n")
+    branch = interactive(commands=True)
+    target = workspace.parent / "另一个 项目"
+    assert task("--resume", branch, "recall", code=2)["error"]
+    latest = task("--cwd", target, "--resume", "--", "recall")
+    assert latest["sessionId"] == branch and latest["text"] == "remembered", latest
     print("Terminal profile passed")

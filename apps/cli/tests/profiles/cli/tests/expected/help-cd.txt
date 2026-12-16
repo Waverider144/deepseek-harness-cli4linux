@@ -1,0 +1,6 @@
+/cd             [directory|-]  Change the working directory
+
+Type / to browse · ↑↓ select · Tab completes commands and paths · \ continues a line
+cd and pwd also work without / · cd - returns to the previous directory
+Within 2 seconds · Esc twice interrupts · Ctrl+C twice exits · Ctrl+D exits on an empty line
+Aliases  /permission /approvals · /settings · /agent · /ps /jobs · /switch

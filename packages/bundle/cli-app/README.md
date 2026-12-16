@@ -31,7 +31,9 @@ See the [Linux terminal guide](../../../docs/linux-cli.md) for installation, com
 <a id="terminal-interaction"></a>
 ## Terminal interaction
 
-End a line with a backslash to continue it. Ctrl+C cancels a turn. Ctrl+D on an empty line closes the terminal. The app writes replies to stdout and prompts and tool progress to stderr. Each approval grants one operation. Supplying a prompt runs one task and rejects requests for interactive approval.
+Type `/` to browse commands or `/help` to list them. Use `cd` or `/cd` to change the session workspace, `cd -` to return and `pwd` to inspect the path. File tools, shell calls and session discovery follow the new directory. Startup configuration stays in effect.
+
+End a line with a backslash to continue it. Press Esc twice within two seconds to interrupt a turn or discard input. Press Ctrl+C twice within two seconds to exit. Ctrl+D on an empty line also closes the terminal. The app writes replies to stdout and prompts and tool progress to stderr. Each approval grants one operation. Supplying a prompt runs one task and rejects requests for interactive approval.
 
 On resume, `historySize` restores recent single-line user prompts from the session, up to 30 by default. `diffLines` limits each file tool preview to 12 lines by default. Zero disables the corresponding display feature. For a single task, `--json` returns the status, reply and any available session ID and cumulative usage.
 

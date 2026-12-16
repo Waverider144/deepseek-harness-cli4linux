@@ -82,6 +82,24 @@
     },
     {
       "path": "../../../vendor/schemastery"
+    },
+    {
+      "path": "../../jobs/jobs"
+    },
+    {
+      "path": "../../session/session-title"
+    },
+    {
+      "path": "../../skill/skill"
+    },
+    {
+      "path": "../../interaction/user-questions"
+    },
+    {
+      "path": "../../plan/plan-mode"
+    },
+    {
+      "path": "../../shell/shell"
     }
   ]
 }
