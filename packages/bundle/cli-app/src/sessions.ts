@@ -1,0 +1,130 @@
+/** Project-local Session discovery and exclusive Agent ownership. */
+import { randomUUID } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import { installModelSelection, type Agent, type AgentHandle, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type {} from '@deepseek-ai/dsh-llm'
+import { SANDBOX_MODES } from '@deepseek-ai/dsh-sandbox-policy'
+import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-query'
+import type {} from '@deepseek-ai/dsh-working-directory'
+import { UsageError } from './options.ts'
+
+/**
+ * Resolve a provider-qualified model id or keep the current provider for a bare id.
+ * @param ctx - Live provider registry.
+ * @param current - Configured or recorded selection.
+ * @param value - Model requested by the user.
+ * @returns Model selection without carrying effort settings across different models.
+ */
+export function chooseModel(ctx: Context, current: ModelSelection, value: string): ModelSelection {
+  const split = value.indexOf(':')
+  const provider = split < 0 ? current.provider : value.slice(0, split)
+  const model = value.slice(split + 1)
+  if (!model || /\s/u.test(model) || !provider) throw new UsageError('Expected [provider:]model')
+  if (!ctx.llm.listProviders().some(entry => entry.id === provider)) {
+    throw new UsageError(`Unknown provider ${provider}. Use /model to see available providers.`)
+  }
+  if (provider === current.provider && model === current.model) return current
+  return { provider, model }
+}
+
+function local(header: SessionHeader, cwd: string): boolean {
+  return header.cwd === cwd && header.origin === undefined && !header.isSeeded
+}
+
+/**
+ * Use the query service's blankness and human-prompt metadata, so opening an empty
+ * prompt does not displace a useful conversation as the most recent Session.
+ * @param ctx - CLI services.
+ * @param cwd - Canonical project path.
+ * @param signal - Cancellation of the read.
+ * @returns CLI Sessions ordered by their last human prompt.
+ */
+export async function sessions(ctx: Context, cwd: string, signal: AbortSignal) {
+  const records = await ctx.sessionQuery.listSessions(signal)
+  const result: { id: SessionId; time: number }[] = []
+  for (const { header } of records) {
+    if (!header.id.startsWith('cli-') || !local(header, cwd)) continue
+    using observed = await ctx.sessionQuery.observeSession(header.id, { signal })
+    const values = observed.projections?.values
+    if (values?.agentPreset !== null || values.workingDirectory !== cwd) continue
+    const time = values.sessionListMetadata?.lastPromptAt
+    if (time != null) result.push({ id: header.id, time })
+  }
+  return result.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id))
+}
+
+/**
+ * Open a fresh Agent or resume under the live writer lease. Validate recorded
+ * policy and directory before publishing the resumed Agent or accepting follow-ups.
+ * @param ctx - Application services.
+ * @param cwd - Canonical workspace path.
+ * @param resume - Omitted for a new Agent, empty for the latest or an exact id.
+ * @param model - Explicit model override, if any.
+ * @param signal - Startup cancellation.
+ * @returns The exclusively owned Agent handle.
+ */
+export async function openSession(ctx: Context, cwd: string, resume: string | undefined, model: string | undefined, signal: AbortSignal): Promise<AgentHandle> {
+  if (!ctx.get('sessionPersistence')) throw new UsageError('The cli profile needs Session persistence to save and resume tasks')
+  const defaults = ctx.agentDefaultModel.currentSelection()
+  if (resume === undefined) {
+    const agentOptions = model === undefined ? defaults : chooseModel(ctx, defaults, model)
+    return ctx.agents.create({
+      sessionId: brandString<SessionId>(`cli-${randomUUID()}`),
+      meta: { cwd }, agentOptions, signal,
+      setup: scope => { installModelSelection(scope) },
+    })
+  }
+  const id = resume || (await sessions(ctx, cwd, signal))[0]?.id
+  if (!id) throw new UsageError('No previous CLI session in this workspace')
+  if (!/^[\w-]+$/u.test(id)) throw new UsageError('Invalid session id')
+  const sessionId = brandString<SessionId>(id)
+  if (ctx.agents.get(sessionId)) throw new UsageError('Session already open')
+  const incompatible = (): UsageError => new UsageError(`Session ${id} is not a standalone session in this workspace`)
+  using observed = await ctx.sessionQuery.observeSession(sessionId, { signal })
+  const values = observed.projections?.values
+  if (!local(observed.header, cwd) || values?.agentPreset !== null || values.workingDirectory !== cwd) throw incompatible()
+  return ctx.agents.resume({
+    resumeSessionId: sessionId, agentOptions: defaults, signal,
+    setup(scope, agent) {
+      const { session } = agent
+      if (!local(session.header, cwd) || ctx.agentPresets.presetForSession(session) !== null
+        || ctx.workingDirectory.get(session) !== cwd || ctx.workingDirectory.host(session)) throw incompatible()
+      const sandbox = ctx.sandboxPolicy
+      const override = sandbox.overrideOf(session)
+      if (override !== undefined && SANDBOX_MODES.indexOf(override) > SANDBOX_MODES.indexOf(sandbox.defaultMode)) {
+        throw new UsageError('This session requires broader file access than the current profile allows')
+      }
+      if (model !== undefined) agent.model.select(chooseModel(ctx, agent.model.current() ?? defaults, model))
+      installModelSelection(scope)
+    },
+  })
+}
+
+/**
+ * Read the live route including any pending selection.
+ * @param ctx - App context.
+ * @param agent - Active root.
+ * @returns The selected route or the profile default.
+ */
+export function selection(ctx: Context, agent: Agent): ModelSelection {
+  return agent.model.current() ?? ctx.agentDefaultModel.currentSelection()
+}
+
+/**
+ * Quiesce descendants and persist outstanding command changes before releasing the writer.
+ * @param ctx - Application context.
+ * @param handle - Owned Agent.
+ */
+export async function releaseSession(ctx: Context, handle: AgentHandle): Promise<void> {
+  try {
+    await ctx.get('subagents')?.drainDescendants([handle.agent])
+    await ctx.sessions.flush(handle.agent.session)
+  } finally {
+    await handle.dispose()
+  }
+}

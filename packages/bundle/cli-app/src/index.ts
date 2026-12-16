@@ -1,72 +1,114 @@
 /** Native line-oriented terminal application for a dsh profile. */
-import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-agent-default-model'
-import { brandString } from '@deepseek-ai/dsh-brand'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-fs'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
+import { command, status, usage, usageLine } from './commands.ts'
+import { HELP, parseOptions, taskInput, UsageError, type Options } from './options.ts'
+import { openSession, releaseSession } from './sessions.ts'
 import { diagnostic, Terminal } from './terminal.ts'
-import { submit } from './turn.ts'
+import { submit, type Result } from './turn.ts'
 
 /** Loader entry for the native terminal app. */
 export const name = 'cli-app'
 
 /** Runtime services used by every invocation. */
-export const inject = ['cmdlineArgs', 'agents', 'agentDefaultModel', 'sessions', 'fs', 'approval']
+export const inject = [
+  'cmdlineArgs', 'agents', 'agentDefaultModel', 'sessions', 'fs', 'approval', 'llm',
+  'agentPresets', 'sessionQuery', 'sessionProjections', 'workingDirectory', 'sandboxPolicy', 'commands',
+]
+
+function report(result: Result, json: boolean): number {
+  if (result.error) process.stderr.write(`dsh: ${result.error}\n`)
+  if (json) process.stdout.write(JSON.stringify(result) + '\n')
+  return result.code
+}
+
+async function interact(ctx: Context, options: Options, cwd: string, initial: AgentHandle, signal: AbortSignal): Promise<void> {
+  let handle = initial
+  const terminal = new Terminal(options.color)
+  const close = (): void => terminal.close()
+  signal.addEventListener('abort', close, { once: true })
+  try {
+    process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  /help for commands\n')
+    status(ctx, handle.agent)
+    while (!terminal.closed && !signal.aborted) {
+      const input = await terminal.read()
+      if (!input || !input.text.trim()) continue
+      const { agent } = handle
+      try {
+        const text = input.text.trim()
+        if (text.startsWith('/')) {
+          const action = await command(ctx, agent, text, cwd, input.signal)
+          if (action.kind === 'exit') break
+          if (action.kind === 'open') {
+            const next = await openSession(ctx, cwd, action.resume, action.resume === undefined ? options.model : undefined, input.signal)
+            const previous = handle
+            handle = next
+            await releaseSession(ctx, previous)
+            status(ctx, next.agent)
+          }
+          continue
+        }
+        const result = await submit(ctx, agent, input.text, input.signal, options, terminal)
+        report(result, false)
+        if (options.verbose) process.stderr.write(usageLine(usage(ctx, agent)) + '\n')
+      } catch (error) {
+        if (!input.signal.aborted) process.stderr.write(`dsh: ${diagnostic(error)}\n`)
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', close)
+    terminal.close()
+    await releaseSession(ctx, handle)
+  }
+}
 
 async function run(ctx: Context, signal: AbortSignal): Promise<number> {
   const args = ctx.get('cmdlineArgs')!.get()
-  if (args[0] === '--help') {
-    process.stdout.write('Usage: dsh cli [prompt]\n')
+  let options: Options
+  try {
+    options = parseOptions(args)
+  } catch (error) {
+    const end = args.indexOf('--')
+    const flags = end < 0 ? args : args.slice(0, end)
+    return report({ code: 2, text: '', error: diagnostic(error) }, flags.includes('--json'))
+  }
+  const json = options.json === true
+  if (options.help || options.version) {
+    const text = options.help ? HELP : getDshRuntimeVersion() + '\n'
+    if (json) return report({ code: 0, text }, true)
+    process.stdout.write(text)
     return 0
   }
-  const cwd = ctx.fs.processPath(await ctx.fs.resolve('.'))
-  const selection = ctx.agentDefaultModel.currentSelection()
-  const handle = await ctx.agents.create({
-    sessionId: brandString<SessionId>(`cli-${randomUUID()}`),
-    meta: { cwd },
-    agentOptions: selection,
-    setup: scope => { installModelSelection(scope) },
-    signal,
-  })
-  const { agent } = handle
   try {
-    if (args.length || !process.stdin.isTTY || !process.stderr.isTTY) {
-      if (!args.length) throw new Error('A prompt is required when no terminal is attached')
-      const result = await submit(ctx, agent, args.join(' '), signal)
-      if (result.error) process.stderr.write(`dsh: ${result.error}\n`)
-      return result.code
+    const interactive = !json && options.prompt === undefined && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY
+    const prompt = interactive ? '' : await taskInput(options.prompt ?? '')
+    if (!interactive && !prompt.trim()) throw new UsageError('Provide a prompt or pipe input. Use dsh cli --help for examples.')
+    const cwd = ctx.fs.processPath(await ctx.fs.resolve('.'))
+    const handle = await openSession(ctx, cwd, options.resume, options.model, signal)
+    if (interactive) {
+      await interact(ctx, options, cwd, handle, signal)
+      return 0
     }
-    const terminal = new Terminal()
-    const close = (): void => terminal.close()
-    signal.addEventListener('abort', close, { once: true })
+    const { agent } = handle
+    let result: Result
     try {
-      process.stderr.write(`DeepSeek Harness CLI\nWorkspace  ${diagnostic(cwd)}\nModel      ${diagnostic(selection.model)}\n\n`)
-      while (!terminal.closed && !signal.aborted) {
-        const input = await terminal.read()
-        if (!input || !input.text.trim()) continue
-        if (['/exit', '/quit'].includes(input.text.trim())) break
-        try {
-          const result = await submit(ctx, agent, input.text, input.signal, terminal)
-          if (result.error) process.stderr.write(`dsh: ${result.error}\n`)
-        } catch (error) {
-          process.stderr.write(`dsh: ${diagnostic(error)}\n`)
-        }
-      }
+      if (options.verbose) status(ctx, agent)
+      const response = await submit(ctx, agent, prompt, signal, options)
+      const totals = usage(ctx, agent)
+      result = { ...response, sessionId: agent.id, usage: totals }
+      if (options.verbose) process.stderr.write(usageLine(totals) + '\n')
     } finally {
-      signal.removeEventListener('abort', close)
-      terminal.close()
+      await releaseSession(ctx, handle)
     }
-    return 0
-  } finally {
-    try {
-      await ctx.get('subagents')?.drainDescendants([agent])
-      await ctx.sessions.flush(agent.session)
-    } finally {
-      await handle.dispose()
-    }
+    return report(result, json)
+  } catch (error) {
+    const missing = error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+    const code = error instanceof UsageError || missing ? 2 : 1
+    return report({ code, text: '', error: diagnostic(error) }, json)
   }
 }
 

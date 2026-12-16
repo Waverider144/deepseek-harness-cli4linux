@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { parseDshArgs } from '../src/args.ts'
+import { parseDshArgs, terminalWorkspace, wantsJson } from '../src/args.ts'
 
 const parse = (argv: string[], manageDesktopProfile = false) => parseDshArgs(argv, '1.2.3', manageDesktopProfile)
 
@@ -261,5 +261,20 @@ describe('parseDshArgs', () => {
     expect(exitCode(['--help'])).toBe(0)
     expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('help [command]')
     expect(exitCode(['-h'])).toBe(0)
+  })
+})
+
+describe('terminal launch arguments', () => {
+  it('separates the workspace without consuming a protected prompt', () => {
+    expect(terminalWorkspace(['--model', 'x', '--cwd', 'a b', 'hi'])).toEqual({ cwd: 'a b', args: ['--model', 'x', 'hi'] })
+    expect(terminalWorkspace(['--cwd=-x', '--', '--cwd', 'b'])).toEqual({ cwd: '-x', args: ['--', '--cwd', 'b'] })
+    expect(parse(['cli', '--patch', 'a', '--', '--cwd', 'x'])).toMatchObject({ patches: ['a'], args: ['--', '--cwd', 'x'] })
+    expect(parse(['cli', '--version', '--json'])).toMatchObject({ mode: 'profile', args: ['--version', '--json'] })
+    expect(wantsJson(['--', '--json'])).toBe(false)
+    expect(wantsJson(['--json', '--', 'task'])).toBe(true)
+  })
+
+  it.each([['--cwd'], ['--cwd='], ['--cwd', '--json'], ['--cwd=a', '--cwd', 'b']])('rejects invalid workspace arguments %s', (...args) => {
+    expect(() => terminalWorkspace(args)).toThrow('--cwd')
   })
 })

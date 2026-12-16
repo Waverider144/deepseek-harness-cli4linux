@@ -6,9 +6,10 @@
 
 /* v8 ignore file -- built-bin acceptance exercises this self-executing dispatch. */
 
+import { resolve } from 'node:path'
 import { getDshRuntimeVersion, loadLayeredEnv, StartupError } from '@deepseek-ai/dsh-app-boot'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { parseDshArgs } from './args.ts'
+import { parseDshArgs, terminalWorkspace, wantsJson } from './args.ts'
 import { reportStartupFailure } from './startup-diagnostics.ts'
 import type { RunProfileOptions } from './profile-boot.ts'
 
@@ -16,6 +17,12 @@ import type { RunProfileOptions } from './profile-boot.ts'
 export type RunCliOptions = Pick<RunProfileOptions, 'packageManager'> & {
   /** Permit plugin commands for Desktop's existing profile; reserved for its installed carrier. */
   manageDesktopProfile?: boolean
+}
+
+function terminalError(message: string, json: boolean): void {
+  process.stderr.write(`dsh: ${message}\n`)
+  if (json) process.stdout.write(JSON.stringify({ code: 2, text: '', error: message }) + '\n')
+  process.exitCode = 2
 }
 
 /**
@@ -33,6 +40,24 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exitCode = invocation.exitCode
       return
     case 'profile': {
+      // Cwd determines the environment layer, filesystem and permission roots before plugins mount.
+      const terminal = invocation.profile === 'cli'
+      const json = terminal && wantsJson(invocation.args)
+      if (terminal) {
+        try {
+          const { cwd, args } = terminalWorkspace(invocation.args)
+          if (cwd !== undefined) {
+            invocation.patches = invocation.patches.map(file => resolve(file))
+            process.chdir(cwd)
+          }
+          invocation.args = args
+        } catch (error) {
+          const message = error instanceof Error && !('code' in error)
+            ? error.message : 'Cannot open --cwd. Check the directory and its permissions.'
+          terminalError(message, json)
+          return
+        }
+      }
       const { runProfile } = await import('./profile-boot.ts')
       try {
         await runProfile({
@@ -44,6 +69,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
           ...profileOptions,
         })
       } catch (error) {
+        if (terminal) {
+          // A raw startup report can contain secrets from plugin configuration.
+          terminalError('Could not start the cli profile. Check its configuration, patches and installation.', json)
+          return
+        }
         if (!(error instanceof StartupError)) throw error
         await reportStartupFailure(error, { home: resolveDshHome(), version, profile: invocation.profile })
         process.exit(1)

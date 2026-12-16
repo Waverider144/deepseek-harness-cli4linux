@@ -36,6 +36,39 @@
       "path": "../../fs/fs"
     },
     {
+      "path": "../../preset/agent-preset-registry"
+    },
+    {
+      "path": "../../interaction/commands"
+    },
+    {
+      "path": "../../session-query/session-query"
+    },
+    {
+      "path": "../../session/session-persistence"
+    },
+    {
+      "path": "../../session/session-projection"
+    },
+    {
+      "path": "../../session/working-directory"
+    },
+    {
+      "path": "../../sandbox/sandbox-policy"
+    },
+    {
+      "path": "../../interaction/permission-presets"
+    },
+    {
+      "path": "../../llm/token-meter"
+    },
+    {
+      "path": "../../util/error"
+    },
+    {
+      "path": "../../boot/app-boot"
+    },
+    {
       "path": "../../util/brand"
     },
     {

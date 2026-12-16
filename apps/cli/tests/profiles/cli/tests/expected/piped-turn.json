@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "text": "Reply other · 分析\n\n松树\n🌲",
+  "sessionId": "<session>",
+  "usage": {
+    "uncachedInputTokens": 7,
+    "outputTokens": 3,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+  }
+}

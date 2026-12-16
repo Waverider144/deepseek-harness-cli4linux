@@ -102,6 +102,7 @@ Examples:
   dsh web                                   boot the web profile (same as: dsh --profile web)
   dsh rescue --from-default-profile web
                                             recreate rescue from the shipped web template, then boot it
+  dsh cli                                   start a terminal session here
   dsh headless "run the tests"              answer one task, print the result, and exit
   dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
   dsh tui --resume <session>                arguments after the launcher flags reach the app
@@ -159,9 +160,11 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   // Annotated, not inferred: the actions below call back into `program`, and an
   // inferred type would be circular through its own chain.
   const program: Command = new Command()
+  // The app owns the JSON envelope, including --version with --json.
+  const cli = first === 'cli' || first === '--profile=cli' || (first === '--profile' && argv[1] === 'cli')
+  if (!cli || !wantsJson(argv)) program.version(version, '-V, --version', 'output the version number')
   program
     .name('dsh')
-    .version(version, '-V, --version', 'output the version number')
     .usage('[--profile] <name> [options] [app-args...]\n       dsh plugin --profile <name> <pnpm-args...>')
     .description('dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch layers under your own overrides.')
     .addHelpText('after', HELP_EXAMPLES)
@@ -191,6 +194,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
       const profile = options.profile
       if (profile === '') program.error('error: --profile needs a name')
       rejectElectronProfile(program, profile)
+      // Commander consumes a leading terminator. Keep literal prompts such as
+      // `dsh cli -- --cwd other` out of both terminal option parsers.
+      if (profile === 'cli' && argv[argv.length - args.length - 1] === '--') args.unshift('--')
       resolved = resolveBoot(program, profile, options, args)
     })
 
@@ -228,4 +234,42 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   /* v8 ignore next -- an action resolves or Commander throws */
   if (resolved === undefined) throw new Error('dsh: no invocation resolved')
   return resolved
+}
+
+/**
+ * Check for JSON output without treating a protected prompt as a flag.
+ * @param argv - Command line before app option parsing.
+ * @returns Whether the terminal should write a single JSON value.
+ */
+export function wantsJson(argv: readonly string[]): boolean {
+  const index = argv.indexOf('--json')
+  const end = argv.indexOf('--')
+  return index >= 0 && (end < 0 || index < end)
+}
+
+/**
+ * Extract the terminal's launch directory before environment and sandbox initialization.
+ * Stop at the app's option terminator, preserving all remaining arguments as user text.
+ * @param argv - Arguments forwarded to the cli profile.
+ * @returns An optional workspace and remaining app arguments.
+ * @throws For missing or ambiguous directory arguments.
+ */
+export function terminalWorkspace(argv: readonly string[]): { cwd: string | undefined; args: string[] } {
+  const args: string[] = []
+  let cwd: string | undefined
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
+    if (arg === '--') {
+      args.push(...argv.slice(index))
+      break
+    }
+    if (arg === '--cwd' || arg.startsWith('--cwd=')) {
+      if (cwd !== undefined) throw new Error('Use --cwd only once')
+      cwd = arg === '--cwd' ? argv[++index] : arg.slice('--cwd='.length)
+      if (!cwd || (arg === '--cwd' && cwd.startsWith('-'))) throw new Error('Specify a directory after --cwd')
+    } else {
+      args.push(arg)
+    }
+  }
+  return { cwd, args }
 }

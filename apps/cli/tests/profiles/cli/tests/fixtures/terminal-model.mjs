@@ -1,0 +1,74 @@
+/** Keyless provider. Its observations come from the actual request and tool replies. */
+import { randomUUID } from 'node:crypto'
+import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+
+function * tool(name, args) {
+  const id = randomUUID()
+  const input = JSON.stringify(args)
+  yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+  yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: input }
+  yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: input } }
+  yield { type: 'finish', reason: { kind: 'tool-calls' } }
+}
+
+function content(message) {
+  return message.content.filter(item => item.type === 'text').map(item => item.text).join('')
+}
+
+class TerminalModel extends LlmAdapter {
+  async resolveModel(provider, model) {
+    return { provider, id: model, name: model, context: { contextWindow: 128000 }, defaultMaxTokens: 2048 }
+  }
+
+  async * stream({ messages, signal, model }) {
+    const index = messages.findLastIndex(message => message.role === 'user' && message.source.kind === 'user')
+    const prompt = content(messages[index])
+    const results = messages.slice(index + 1).filter(message => message.role === 'tool')
+    let text = `Reply ${model} · ${prompt}`
+    if (prompt === 'recall') text = messages.slice(0, index).some(message =>
+      message.role === 'user' && content(message).includes('松树')) ? 'remembered' : 'forgotten'
+    if (prompt === 'failure') throw new LlmError('offline connection reset', 'SERVER')
+    if (prompt === 'redact') throw new LlmError('Authorization: Bearer fixture-private-value', 'AUTH')
+    if (prompt === 'credential') throw new LlmError('Set DEEPSEEK_API_KEY in your environment', 'MISSING_CREDENTIAL')
+    if (prompt === 'files') {
+      if (!results.length) return yield * tool('write', { file_path: 'example.txt', content: '春天' })
+      if (results.length === 1) return yield * tool('read', { file_path: 'example.txt' })
+      if (results.length === 2) return yield * tool('edit', { file_path: 'example.txt', old_string: '春天', new_string: '秋天' })
+      if (results.length === 3) return yield * tool('bash', { command: 'pwd && cat example.txt', description: 'Read the edited file' })
+      text = results.map(content).join('\n')
+    }
+    if (prompt === 'ask') {
+      if (!results.length) return yield * tool('bash', {
+        command: 'printf approved > decision.txt', description: 'Record the decision',
+        sandbox_permissions: 'danger-full-access', justification: 'Exercise one-operation approval',
+      })
+      text = results[0].isError ? 'declined' : 'granted'
+    }
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    if (prompt === 'wait') {
+      yield { type: 'text-delta', index: 0, text: 'interruptible' }
+      await new Promise(resolve => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', resolve, { once: true })
+      })
+      signal.throwIfAborted()
+    }
+    for (const part of [text.slice(0, 3), text.slice(3)]) yield { type: 'text-delta', index: 0, text: part }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    yield { type: 'usage', usage: { inputTokens: 7, outputTokens: 3 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+/** Fixture Cordis name. */
+export const name = 'terminal-model'
+/** Registry dependency. */
+export const inject = ['llm']
+
+/**
+ * Install the scripted provider for the test profile.
+ * @param {import('@deepseek-ai/cordis').Context} ctx - Test profile context.
+ */
+export function apply(ctx) {
+  ctx.llm.registerAdapter(['fixture'], new TerminalModel())
+}

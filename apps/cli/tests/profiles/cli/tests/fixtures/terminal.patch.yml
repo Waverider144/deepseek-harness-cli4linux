@@ -1,0 +1,10 @@
+# Offline turns with the profile's real tools, approval service and persistence.
+- id: agent-default-model
+  config:
+    provider: fixture
+    model: test-model
+- id: llm-retry
+  disabled: true
+- insert:
+    - id: terminal-fixture
+      name: './terminal-model.mjs'

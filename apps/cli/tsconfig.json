@@ -30,6 +30,9 @@
       "path": "../../packages/bundle/base"
     },
     {
+      "path": "../../packages/bundle/cli-app"
+    },
+    {
       "path": "../../packages/bundle/headless"
     },
     {

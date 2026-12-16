@@ -7,7 +7,9 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { diagnostic, printable, type Terminal } from './terminal.ts'
+import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter'
+import type { Options } from './options.ts'
+import { diagnostic, printable, redact, type Terminal } from './terminal.ts'
 
 /** Display the operation without dumping file contents or other tool parameters. */
 function describe(call: SessionEvent<'tool/call'>['data']): string {
@@ -33,6 +35,8 @@ export interface Result {
   code: number
   text: string
   error?: string
+  sessionId?: Agent['id']
+  usage?: TokenUsageProjection | undefined
 }
 
 /**
@@ -42,10 +46,11 @@ export interface Result {
  * @param agent - The active root.
  * @param prompt - Complete user input.
  * @param signal - Interrupt or terminal shutdown.
+ * @param options - Output options.
  * @param terminal - Approval channel, absent for unattended runs.
  * @returns The final answer after Session flush.
  */
-export async function submit(ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, terminal?: Terminal): Promise<Result> {
+export async function submit(ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, options: Options, terminal?: Terminal): Promise<Result> {
   const tree = ctx.get('subagents')
   const owns = (subject: Agent): boolean => subject === agent || tree?.rootOf(subject) === agent
   const cancel = (): void => {
@@ -56,18 +61,18 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
   signal.throwIfAborted()
   signal.addEventListener('abort', cancel, { once: true })
 
-  const calls = new Map<string, string>()
+  const calls = new Map<string, SessionEvent<'tool/call'>['data']>()
   let denied = false
   let text = ''
   let streamed = ''
   let reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
   let failure: { error: unknown } | undefined
   const newline = (): void => {
-    if (streamed && !streamed.endsWith('\n')) process.stdout.write('\n')
+    if (!options.json && streamed && !streamed.endsWith('\n')) process.stdout.write('\n')
     streamed = ''
   }
   const stopStream = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
-    if (subject !== agent) return
+    if (subject !== agent || options.json) return
     if (frame.type === 'chunk' && frame.chunk.type === 'text-delta') {
       streamed += frame.chunk.text
       process.stdout.write(printable(frame.chunk.text))
@@ -76,6 +81,15 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
     }
   })
   const stopEvents = ctx.on('session/event', (session, event) => {
+    // A 'never' policy records a rejection without dispatching a question.
+    if (!terminal && event.type === 'approval/decided' && event.data.outcome !== 'allowed-once') {
+      const subject = ctx.agents.get(session.id)
+      if (subject && owns(subject)) {
+        denied = true
+        // Let the decision commit before cancelling retries and descendant work.
+        queueMicrotask(cancel)
+      }
+    }
     if (session !== agent.session) return
     switch (event.type) {
       case 'turn/start':
@@ -84,7 +98,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
       case 'assistant/message': {
         const answer = extractTextContent(event.data.message.content)
         if (answer) text = answer
-        if (answer.startsWith(streamed)) {
+        if (!options.json && answer.startsWith(streamed)) {
           process.stdout.write(printable(answer.slice(streamed.length)))
           streamed = answer
         }
@@ -93,7 +107,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
       }
       case 'tool/call': {
         const operation = describe(event.data)
-        calls.set(event.data.callId, operation)
+        calls.set(event.data.callId, event.data)
         process.stderr.write(`• ${operation.slice(0, 240)}\n`)
         return
       }
@@ -101,8 +115,10 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
         if (event.surfaceOp !== 'append') return
         const message = event.data.message
         calls.delete(message.toolCallId)
-        const summary = diagnostic(extractTextContent(message.content)).slice(0, 160)
-        process.stderr.write(`  ${message.isError ? 'Failed' : 'Done'} ${summary}\n`)
+        const summary = message.isError || options.verbose
+          ? diagnostic(extractTextContent(message.content)).slice(0, options.verbose ? 600 : 160)
+          : ''
+        process.stderr.write(`  ${message.isError ? 'Failed' : 'Done'}${summary ? ' · ' + summary : ''}\n`)
         return
       }
       case 'turn/end':
@@ -123,10 +139,22 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
       denied = true
       return 'rejected'
     }
-    const operation = request.agent === agent && request.callId ? calls.get(request.callId) : undefined
-    const details = request.displayReason?.en ?? request.reason ?? ''
-    const description = `Approval required · ${operation ?? diagnostic(request.toolName)}\n${diagnostic(details)}`
     const control = request.signal ? AbortSignal.any([signal, request.signal]) : signal
+    let call = request.callId && request.agent === agent ? calls.get(request.callId) : undefined
+    if (request.callId && !call) {
+      const events = await request.agent.session.readEvents()
+      const event = events.findLast(item => item.type === 'tool/call' && item.data.callId === request.callId)
+      if (event?.type === 'tool/call') call = event.data
+    }
+    const details = request.displayReason?.en ?? request.reason
+    // Show all arguments, including the working directory and escalation scope.
+    // Never use the truncated progress line as the basis for authorization.
+    const description = [
+      `Approval required · ${diagnostic(request.toolName)}`,
+      `Workspace · ${diagnostic(ctx.workingDirectory.get(request.agent.session))}`,
+      call && redact(call.arguments),
+      details && diagnostic(details),
+    ].filter(Boolean).join('\n')
     return terminal.approve(description, control)
   })
   try {
@@ -143,7 +171,10 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
     if (reason?.kind === 'completed') return { code: 0, text }
     if (reason?.kind === 'error') {
       const { code, message } = reason.error
-      const config = code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
+      const config = [
+        'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'NO_CREDENTIAL_STORE', 'ACCOUNT_SIGN_IN_REQUIRED',
+        'ACCOUNT_TOKEN_INVALID', 'NO_ADAPTER', 'INVALID_CONFIG', 'MODEL_UNSUPPORTED', 'UNKNOWN_MODEL',
+      ].includes(code)
       return { code: config ? 2 : 1, text, error: diagnostic(`${code} · ${message}`) }
     }
     return { code: 1, text, error: `Turn ended · ${reason?.kind ?? 'no result'}` }

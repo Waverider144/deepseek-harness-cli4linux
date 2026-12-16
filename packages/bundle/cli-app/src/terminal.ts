@@ -13,18 +13,26 @@ export function printable(value: string): string {
 }
 
 /**
- * Format a single diagnostic line without echoing credentials from tools or errors.
+ * Conceal credentials in diagnostic and approval details.
  * @param value - A message or caught error.
  * @returns A redacted, terminal-safe diagnostic.
  */
-export function diagnostic(value: unknown): string {
+export function redact(value: unknown): string {
   let text = value instanceof Error ? value.message : String(value)
   const key = process.env.DEEPSEEK_API_KEY
   if (key) text = text.replaceAll(key, '[redacted]')
   return printable(text)
     .replace(/\bsk-[\w-]{8,}/gu, '[redacted]')
     .replace(/(\b(?:bearer\s+|[\w-]*(?:api[_-]?key|password|secret|token)["']?\s*[:=]\s*["']?))[^\s"',;]+/giu, '$1[redacted]')
-    .replace(/\s+/gu, ' ').trim()
+}
+
+/**
+ * Collapse multiline input for a single diagnostic line.
+ * @param value - A message or caught error.
+ * @returns Redacted, terminal-safe text.
+ */
+export function diagnostic(value: unknown): string {
+  return redact(value).replace(/\s+/gu, ' ').trim()
 }
 
 /** Owns raw-mode Ctrl+C, input cancellation and EOF for the lifetime of one REPL. */
@@ -34,9 +42,9 @@ export class Terminal {
   private pending = Promise.resolve()
   private current = new AbortController()
 
-  constructor() {
+  constructor(private readonly color: boolean) {
     this.lines.on('SIGINT', () => {
-      this.lines.write(null, { ctrl: true, name: 'u' })
+      this.discardDraft()
       process.stderr.write('^C\n')
       this.current.abort()
     })
@@ -44,6 +52,21 @@ export class Terminal {
       this.lifetime.abort()
       this.current.abort()
     })
+  }
+
+  private discardDraft(): void {
+    if (!this.lines.line) return
+    this.lines.write(null, { ctrl: true, name: 'e' })
+    this.lines.write(null, { ctrl: true, name: 'u' })
+  }
+
+  /**
+   * Style only the terminal's own labels.
+   * @param text - Static prompt text.
+   * @returns A cyan label when color is enabled.
+   */
+  accent(text: string): string {
+    return this.color ? `\x1b[1;36m${text}\x1b[0m` : text
   }
 
   get closed(): boolean {
@@ -65,7 +88,7 @@ export class Terminal {
     let text = ''
     try {
       while (!signal.aborted) {
-        const line = await this.lines.question(text ? '… ' : '› ', { signal })
+        const line = await this.lines.question(this.accent(text ? '… ' : '› '), { signal })
         if (!line.endsWith('\\')) return { text: text + line, signal }
         text += line.slice(0, -1) + '\n'
       }
@@ -84,7 +107,7 @@ export class Terminal {
   approve(description: string, signal: AbortSignal): Promise<ApprovalOutcome> {
     const answer = this.pending.then(async (): Promise<ApprovalOutcome> => {
       if (signal.aborted || this.closed) return 'cancelled'
-      this.lines.write(null, { ctrl: true, name: 'u' })
+      this.discardDraft()
       try {
         const response = await this.lines.question(`${description}\nAllow once? [y/N] `, { signal })
         if (signal.aborted) return 'cancelled'
