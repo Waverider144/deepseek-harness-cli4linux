@@ -1,0 +1,22 @@
+# Keep the base model routes, credentials, permission presets and sandbox.
+- id: system-prompt
+  config:
+    personaPrefix: >-
+      You are a coding agent powered by the {{model}} model.
+
+- id: hmr
+  disabled: true
+
+- id: session-title-llm
+  disabled: true
+
+- id: agent-preset-registry
+  disabled: false
+
+- insert:
+    - id: mcp-manager
+      name: '@deepseek-ai/dsh-mcp-manager'
+      inject: [credentials]
+
+    - id: cli-app
+      name: '@deepseek-ai/dsh-cli-app'

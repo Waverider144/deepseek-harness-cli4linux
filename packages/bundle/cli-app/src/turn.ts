@@ -1,0 +1,158 @@
+/** Stream one submission and wait for its entire Agent tree before returning the prompt. */
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-store'
+import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-user-approval'
+import { diagnostic, printable, type Terminal } from './terminal.ts'
+
+/** Display the operation without dumping file contents or other tool parameters. */
+function describe(call: SessionEvent<'tool/call'>['data']): string {
+  let input: unknown
+  try {
+    input = JSON.parse(call.arguments)
+  } catch (error) {
+    if (error instanceof SyntaxError) return diagnostic(call.name)
+    throw error
+  }
+  if (typeof input === 'object' && input !== null) {
+    for (const [key, value] of Object.entries(input)) {
+      if (['command', 'file_path', 'path', 'pattern'].includes(key) && typeof value === 'string') {
+        return diagnostic(`${call.name} ${JSON.stringify(value)}`)
+      }
+    }
+  }
+  return diagnostic(call.name)
+}
+
+/** Final committed answer and status for one submission. */
+export interface Result {
+  code: number
+  text: string
+  error?: string
+}
+
+/**
+ * Send a user message through the official loop. Subscribe before followup so fast adapters
+ * cannot outrun the terminal. A committed message fills in text missing from the live feed.
+ * @param ctx - The app's service context.
+ * @param agent - The active root.
+ * @param prompt - Complete user input.
+ * @param signal - Interrupt or terminal shutdown.
+ * @param terminal - Approval channel, absent for unattended runs.
+ * @returns The final answer after Session flush.
+ */
+export async function submit(ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, terminal?: Terminal): Promise<Result> {
+  const tree = ctx.get('subagents')
+  const owns = (subject: Agent): boolean => subject === agent || tree?.rootOf(subject) === agent
+  const cancel = (): void => {
+    for (const subject of ctx.agents.list()) {
+      if (owns(subject)) subject.cancel({ kind: 'user' })
+    }
+  }
+  signal.throwIfAborted()
+  signal.addEventListener('abort', cancel, { once: true })
+
+  const calls = new Map<string, string>()
+  let denied = false
+  let text = ''
+  let streamed = ''
+  let reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
+  let failure: { error: unknown } | undefined
+  const newline = (): void => {
+    if (streamed && !streamed.endsWith('\n')) process.stdout.write('\n')
+    streamed = ''
+  }
+  const stopStream = ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+    if (subject !== agent) return
+    if (frame.type === 'chunk' && frame.chunk.type === 'text-delta') {
+      streamed += frame.chunk.text
+      process.stdout.write(printable(frame.chunk.text))
+    } else if (frame.type === 'end') {
+      newline()
+    }
+  })
+  const stopEvents = ctx.on('session/event', (session, event) => {
+    if (session !== agent.session) return
+    switch (event.type) {
+      case 'turn/start':
+        reason = undefined
+        return
+      case 'assistant/message': {
+        const answer = extractTextContent(event.data.message.content)
+        if (answer) text = answer
+        if (answer.startsWith(streamed)) {
+          process.stdout.write(printable(answer.slice(streamed.length)))
+          streamed = answer
+        }
+        newline()
+        return
+      }
+      case 'tool/call': {
+        const operation = describe(event.data)
+        calls.set(event.data.callId, operation)
+        process.stderr.write(`• ${operation.slice(0, 240)}\n`)
+        return
+      }
+      case 'tool/result': {
+        if (event.surfaceOp !== 'append') return
+        const message = event.data.message
+        calls.delete(message.toolCallId)
+        const summary = diagnostic(extractTextContent(message.content)).slice(0, 160)
+        process.stderr.write(`  ${message.isError ? 'Failed' : 'Done'} ${summary}\n`)
+        return
+      }
+      case 'turn/end':
+        reason = event.data.reason
+        failure = undefined
+        return
+      default:
+        // Other plugin events have no terminal output.
+        return
+    }
+  })
+  const stopErrors = ctx.on('agent/error', ({ agent: subject, error }) => {
+    if (subject === agent) failure = { error }
+  })
+  const stopAsks = ctx.on('approval/request', async (request, next) => {
+    if (!owns(request.agent)) return next()
+    if (!terminal) {
+      denied = true
+      return 'rejected'
+    }
+    const operation = request.agent === agent && request.callId ? calls.get(request.callId) : undefined
+    const details = request.displayReason?.en ?? request.reason ?? ''
+    const description = `Approval required · ${operation ?? diagnostic(request.toolName)}\n${diagnostic(details)}`
+    const control = request.signal ? AbortSignal.any([signal, request.signal]) : signal
+    return terminal.approve(description, control)
+  })
+  try {
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
+    for (;;) {
+      await agent.whenIdle()
+      const seq = agent.session.seq
+      if (!await tree?.waitForTreeWork(agent) && agent.status === 'idle' && agent.session.seq === seq) break
+    }
+    await ctx.sessions.flush(agent.session)
+    if (failure) throw failure.error
+    if (signal.aborted) return { code: 130, text, error: 'Interrupted' }
+    if (denied) return { code: 1, text, error: 'Approval required. Run dsh cli interactively to review the request.' }
+    if (reason?.kind === 'completed') return { code: 0, text }
+    if (reason?.kind === 'error') {
+      const { code, message } = reason.error
+      const config = code === 'MISSING_CREDENTIAL' || code === 'INVALID_CREDENTIAL'
+      return { code: config ? 2 : 1, text, error: diagnostic(`${code} · ${message}`) }
+    }
+    return { code: 1, text, error: `Turn ended · ${reason?.kind ?? 'no result'}` }
+  } finally {
+    stopAsks()
+    stopErrors()
+    stopEvents()
+    stopStream()
+    signal.removeEventListener('abort', cancel)
+    newline()
+  }
+}

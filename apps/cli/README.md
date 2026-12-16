@@ -8,6 +8,7 @@ The `dsh` command is the sole supported Node application launcher: profiles are 
 
 | Command | Purpose |
 |---|---|
+| `dsh cli [prompt]` | [Chat in a terminal](../../packages/bundle/cli-app/README.md) or run one task. |
 | `dsh <name>` / `dsh --profile <name>` | Boot the named profile under `$DSH_HOME/profiles/<name>`. |
 | `dsh --profile <name> --from-default-profile <template>` | Replace a custom profile with a fresh copy of a shipped template, then boot it. |
 | `dsh --profile <name> --help` | Print the selected profile's command-line options via its mounted app plugin. |

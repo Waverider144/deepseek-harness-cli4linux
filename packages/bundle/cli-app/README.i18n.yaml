@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/bundle/cli-app/README.md
+/:
+  en: bfee03f2f7bc0581
+  zh: 5fe3faa425102125
+/deepseek-ai-dsh-cli-app:
+  en: 29c7018212844165
+  zh: 7c53d01fe15c72e9
+/deepseek-ai-dsh-cli-app/summary:
+  en: f43eb92f39cf2c0f
+  zh: ebe495e765371fe1
+/deepseek-ai-dsh-cli-app/table-of-contents:
+  en: 394b24e3ce192c2b
+  zh: 7c233ef0eeba6ebf
+/deepseek-ai-dsh-cli-app/use-this-package:
+  en: db599a2d64d0dc4c
+  zh: ffbdc01f99aebf91
+/deepseek-ai-dsh-cli-app/terminal-interaction:
+  en: 0ee0ab34561c382c
+  zh: 3e3b14abbe4e7c69
+/deepseek-ai-dsh-cli-app/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-cli-app/model-experience/terminal-coding-agent:
+  en: 2c37400c98613db4
+  zh: 43e5fdeeafb64628
+/deepseek-ai-dsh-cli-app/model-experience/terminal-coding-agent/what-the-model-sees:
+  en: 1ce69d577d7acf7c
+  zh: 5f0be2df93606ef9
+/deepseek-ai-dsh-cli-app/model-experience/terminal-coding-agent/token-effect:
+  en: 9108668aefaad232
+  zh: 6440304d5e48516a
+/deepseek-ai-dsh-cli-app/model-experience/terminal-coding-agent/kv-cache-effect:
+  en: 034c6b5ed1e4fd89
+  zh: 4b4a4eaf71d93cde
+/deepseek-ai-dsh-cli-app/known-limitations-and-deferred-work:
+  en: f3783066b7303fdf
+  zh: c4b355f8e4d34ca5
+/deepseek-ai-dsh-cli-app/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: e88aeb617ffb74ea

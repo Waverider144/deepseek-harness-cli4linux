@@ -1,0 +1,45 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../core/agent-default-model"
+    },
+    {
+      "path": "../../llm/llm"
+    },
+    {
+      "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
+    },
+    {
+      "path": "../../interaction/user-approval"
+    },
+    {
+      "path": "../../subagent/subagent"
+    },
+    {
+      "path": "../../fs/fs"
+    },
+    {
+      "path": "../../util/brand"
+    },
+    {
+      "path": "../../boot/cmdline"
+    }
+  ]
+}

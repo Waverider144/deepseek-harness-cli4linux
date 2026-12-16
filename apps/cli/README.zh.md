@@ -8,6 +8,7 @@
 
 | 命令 | 用途 |
 |---|---|
+| `dsh cli [prompt]` | [在终端对话](../../packages/bundle/cli-app/README.zh.md)或执行一次任务。 |
 | `dsh <name>` / `dsh --profile <name>` | 启动位于 `$DSH_HOME/profiles/<name>` 的指定 profile。 |
 | `dsh --profile <name> --from-default-profile <template>` | 用随附模板的全新副本替换自定义 profile，然后启动它。 |
 | `dsh --profile <name> --help` | 通过所选 profile 挂载的应用插件打印其命令行选项。 |

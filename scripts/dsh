@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Resolve the checkout through either installed symlink, keeping the caller's cwd.
+set -euo pipefail
+root=$(dirname "$(dirname "$(readlink -f -- "$0")")")
+if [[ ${0##*/} == deepseek ]]; then
+  set -- cli "$@"
+fi
+exec node "$root/apps/cli/lib/bin.js" "$@"
