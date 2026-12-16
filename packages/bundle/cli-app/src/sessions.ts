@@ -82,12 +82,33 @@ export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, m
   return result.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id))
 }
 
+async function resolveSessionId(ctx: Context, cwd: string, resume: string, signal: AbortSignal): Promise<string> {
+  if (!resume) {
+    const latest = (await sessions(ctx, cwd, signal, 'resume')).find(row => !ctx.agents.get(row.id))?.id
+    if (!latest) throw new UsageError('No previous CLI session in this workspace')
+    return latest
+  }
+  if (/^[1-9]\d*$/u.test(resume)) {
+    const rows = await sessions(ctx, cwd, signal, 'list')
+    const chosen = rows[Number(resume) - 1]
+    if (!chosen) throw new UsageError(`No session at index ${resume}. Use /sessions to list sessions.`)
+    return chosen.id
+  }
+  if (!/^[\w-]+$/u.test(resume)) throw new UsageError('Invalid session id')
+  const rows = await sessions(ctx, cwd, signal, 'list')
+  if (rows.some(row => row.id === resume)) return resume
+  const matches = rows.filter(row => row.id.startsWith(resume) || row.id.startsWith('cli-' + resume))
+  if (matches.length === 1 && matches[0]) return matches[0].id
+  if (matches.length > 1) throw new UsageError(`Ambiguous session prefix ${resume} (${matches.length} matches)`)
+  return resume
+}
+
 /**
  * Open a fresh Agent or resume under the live writer lease. Validate recorded
  * policy and directory before publishing the resumed Agent or accepting follow-ups.
  * @param ctx - Application services.
  * @param cwd - Canonical workspace path.
- * @param resume - Omitted for a new Agent, empty for the latest or an exact id.
+ * @param resume - Omitted for a new Agent, empty for the latest, a 1-based index, prefix, or exact id.
  * @param model - Explicit model override, if any.
  * @param signal - Startup cancellation.
  * @returns The exclusively owned Agent handle.
@@ -105,9 +126,7 @@ export async function openSession(
       setup: (scope) => { installModelSelection(scope) },
     })
   }
-  const id = resume || (await sessions(ctx, cwd, signal, 'resume')).find(row => !ctx.agents.get(row.id))?.id
-  if (!id) throw new UsageError('No previous CLI session in this workspace')
-  if (!/^[\w-]+$/u.test(id)) throw new UsageError('Invalid session id')
+  const id = await resolveSessionId(ctx, cwd, resume, signal)
   const sessionId = brandString<SessionId>(id)
   if (ctx.agents.get(sessionId)) throw new UsageError('Session already open')
   const incompatible = (): UsageError => new UsageError(`Session ${id} is not a standalone session in this workspace`)

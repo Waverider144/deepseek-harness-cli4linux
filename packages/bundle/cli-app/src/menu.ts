@@ -1,6 +1,8 @@
 /** A small inline command list. Ordinary input and history stay with Node readline. */
 import type { Key } from 'node:readline'
 import type { Interface } from 'node:readline/promises'
+import { commandRequiresArgument, commandTakesArgument, splitDescription } from './catalog.ts'
+import { clipText, createPalette, displayWidth, type Palette } from './style.ts'
 
 type Choice = { line: string; submit: boolean }
 
@@ -16,23 +18,50 @@ export function matchingCommands(catalog: ReadonlyMap<string, string>, line: str
   return [...catalog.keys()].filter(name => name.startsWith(prefix))
 }
 
-/** Keep rows short enough to fit without a terminal wrap, including wide descriptions. */
-function clip(text: string, width: number): string {
-  let row = ''
-  for (const char of text) {
-    width -= char <= '~' ? 1 : 2
-    if (width < 1) return row + '…'
-    row += char
+function renderRow(name: string, description: string, selected: boolean, width: number, palette: Palette): string {
+  const marker = selected ? '▸ ' : '  '
+  const pad = ' '.repeat(Math.max(2, 15 - name.length))
+  const [rawHint, rawSummary] = splitDescription(description)
+  const narrow = width < 58
+  const showHint = !narrow && Boolean(rawHint)
+  const header = marker + name + pad
+  const headerWidth = displayWidth(header)
+  if (headerWidth >= width) return selected ? palette.accent(clipText(header, width)) : palette.cyan(clipText(header, width))
+
+  const restWidth = width - headerWidth
+  const plainTail = showHint ? rawHint + '  ' + rawSummary : rawSummary
+  const clippedTail = clipText(plainTail, restWidth)
+
+  let styledTail = ''
+  if (showHint) {
+    const hintWithSep = rawHint + '  '
+    if (clippedTail.length <= hintWithSep.length) {
+      styledTail = palette.dim(clippedTail)
+    } else {
+      const rest = clippedTail.slice(hintWithSep.length)
+      styledTail = palette.dim(hintWithSep) + (selected ? rest : palette.dim(rest))
+    }
+  } else {
+    styledTail = selected ? clippedTail : palette.dim(clippedTail)
   }
-  return row
+
+  const styledHead = selected ? palette.accent(marker + name) + pad : marker + palette.cyan(name) + pad
+  return styledHead + styledTail
 }
 
 /** A keyboard owns at most one visible menu below a single unwrapped input line. */
 export class CommandMenu {
+  private readonly palette: Palette
   private selected = -1
   private visible = false
 
-  constructor(private readonly lines: Interface, private readonly catalog: () => ReadonlyMap<string, string>) {}
+  constructor(
+    private readonly lines: Interface,
+    private readonly catalog: () => ReadonlyMap<string, string>,
+    color = false,
+  ) {
+    this.palette = createPalette(color)
+  }
 
   /** Erase only the transient rows, leaving the current line and scrollback intact. */
   hide(): void {
@@ -51,7 +80,8 @@ export class CommandMenu {
     const { name } = key
     if (name !== 'tab' && !this.visible) return false
     if (!['up', 'down', 'tab', 'enter', 'return'].includes(name ?? '')) return false
-    const matches = matchingCommands(this.catalog(), this.lines.line)
+    const commands = this.catalog()
+    const matches = matchingCommands(commands, this.lines.line)
     if (!matches.length) return false
     if (name === 'up' || name === 'down') {
       const step = name === 'up' ? -1 : 1
@@ -63,8 +93,14 @@ export class CommandMenu {
     if (name !== 'tab' && this.selected < 0) return false
     const chosen = matches[Math.max(0, this.selected)]
     if (!chosen) return false
-    const line = name === 'tab' && chosen === '/cd' ? '/cd ' : chosen
-    return { line, submit: name !== 'tab' }
+    const description = commands.get(chosen) ?? ''
+    if (name === 'tab') {
+      return { line: commandTakesArgument(description) ? chosen + ' ' : chosen, submit: false }
+    }
+    if (commandRequiresArgument(description)) {
+      return { line: chosen + ' ', submit: false }
+    }
+    return { line: chosen, submit: true }
   }
 
   /** Draw below the prompt, and restore the cursor without rewriting the user's draft. */
@@ -73,22 +109,20 @@ export class CommandMenu {
     if (process.env.TERM === 'dumb' || !line.startsWith('/') || cursor !== line.length) return
     const width = (process.stderr.columns || 80) - 1
     const height = Math.min(6, (process.stderr.rows || 24) - 3)
-    if (width < 27 || height < 1 || line.length + 2 >= width) return
+    const pos = this.lines.getCursorPos()
+    if (width < 27 || height < 1 || pos.rows > 0 || pos.cols >= width) return
     const commands = this.catalog()
     const matches = matchingCommands(commands, line)
     if (!matches.length) return
     const first = Math.max(0, this.selected - height + 1)
     const narrow = width < 58
-    const rows = matches.slice(first, first + height).map((name, index) => {
-      const marker = this.selected === first + index ? '▸' : ' '
-      const description = commands.get(name) ?? ''
-      const summary = narrow ? description.replace(/^(?:\[|<).*?  /u, '') : description
-      return clip(marker + ' ' + name.padEnd(15) + summary, width)
-    })
+    const rows = matches.slice(first, first + height).map((name, index) =>
+      renderRow(name, commands.get(name) ?? '', this.selected === first + index, width, this.palette))
     const compact = width < 39 ? '  ↑↓  Tab  Enter  Esc' : '  ↑↓  Tab fill  Enter run  Esc hide'
-    rows.push(narrow ? compact : `  ↑↓ select  Tab complete  Enter run  Esc hide  ·  ${matches.length}`)
-    const { cols } = this.lines.getCursorPos()
-    process.stderr.write('\x1b[J\r\n' + rows.join('\r\n') + `\x1b[${rows.length}A\r\x1b[${cols}C`)
+    const footer = narrow ? compact : `  ↑↓ select  Tab complete  Enter run  Esc hide  ·  ${matches.length}`
+    rows.push(this.palette.dim(clipText(footer, width)))
+    const moveRight = pos.cols > 0 ? `\x1b[${pos.cols}C` : ''
+    process.stderr.write('\x1b[J\r\n' + rows.join('\r\n') + `\x1b[${rows.length}A\r${moveRight}`)
     this.visible = true
   }
 

@@ -63,6 +63,24 @@ def batch():
     assert "dsh cli" in help_result.stdout
     assert "DEEPSEEK_API_KEY" in help_result.stdout and "~/.dsh/.env" in help_result.stdout
     assert "did not activate" not in help_result.stderr, help_result.stderr
+    readonly_home = root / "ro-home"
+    readonly_home.mkdir()
+    readonly_home.chmod(0o555)
+    try:
+        plain_cmd = command[:command.index("--patch")] if "--patch" in command else command
+        ro_help = subprocess.run(
+            [*plain_cmd, "--help"], capture_output=True, text=True, timeout=15,
+            cwd=workspace, env={**env, "DSH_HOME": str(readonly_home)},
+        )
+        assert ro_help.returncode == 0 and "dsh cli" in ro_help.stdout, ro_help
+    finally:
+        readonly_home.chmod(0o755)
+    think_plain = run("--json", "think")
+    assert json.loads(think_plain.stdout)["text"] == "thought-done"
+    assert "hidden-cot-step" not in think_plain.stdout and "hidden-cot-step" not in think_plain.stderr
+    think_verbose = run("--verbose", "think")
+    assert think_verbose.stdout.strip() == "thought-done"
+    assert "hidden-cot-step" in think_verbose.stderr
     version = run("--version").stdout.strip()
     assert version and json.loads(run("--version", "--json").stdout)["text"].strip() == version
     assert run("--", "--cwd", "absent", "--json").stdout.endswith("--cwd absent --json\n")
@@ -271,7 +289,36 @@ def interactive(resume=False, exit_during=None, commands=False):
         assert session_id in line("/switch " + session_id)
         listing = line("/sessions")
         assert "原会话" in listing and "分支" in listing, listing
+        assert fork_id in line("/resume " + fork_id[:16])
+        assert session_id in line("/resume 2")
         assert fork_id in line("/resume " + fork_id)
+        send("/diff --stag\t")
+        until("ed")
+        assert "original line" in line("")
+        send("question\n")
+        q_prompt = until("Select [1-2] or type answer:")
+        assert "Choose output mode" in q_prompt and "Fast" in q_prompt, q_prompt
+        send("2\n")
+        assert "Deep" in prompt()
+        assert "No pending steering" in line("/steering")
+        assert "Reply test-model · 直接引导" in line("/steer 直接引导")
+        send("steerable\n")
+        until("• bash")
+        send("请转向中文\n")
+        steered_out = until("Queued steering") + prompt()
+        assert "Steering applied" in steered_out and "steered: 请转向中文" in steered_out, steered_out
+        send("steerable\n")
+        until("• bash")
+        send("/steering 改用B方案\n")
+        kw_steered = until("Queued steering") + prompt()
+        assert "Steering applied" in kw_steered and "steered: 改用B方案" in kw_steered, kw_steered
+        send("slow-ask\n")
+        until("• bash")
+        send("y")
+        until("Allow once? [y/N]")
+        send("\n")
+        isolation_out = prompt()
+        assert "declined" in isolation_out and not (workspace / "steer-approval.txt").exists(), isolation_out
         target = workspace.parent / "另一个 项目"
         send("/cd\t../另\t")
         until("一个 项目/")
@@ -286,7 +333,10 @@ def interactive(resume=False, exit_during=None, commands=False):
         available = line("/help")
         assert all(name in available for name in ("/cd", "/compact", "/plan", "/feedback", "/goal"))
         expected = Path(__file__).parent / "expected" / "help-cd.txt"
-        assert line("/help cd").replace("\r", "").partition("\n")[2] == expected.read_text()
+        help_cd = line("/help cd").replace("\r", "")
+        body, _, prefix = help_cd.partition("\n")[2].rpartition("\n")
+        assert body + "\n" == expected.read_text(), help_cd
+        assert "项目 with spaces" in prefix, help_cd
         assert "No compactable history" in line("/compact")
         assert "fixture:test-model" in line("/model")
         assert "Unknown command" in line("/missing")

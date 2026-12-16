@@ -82,17 +82,62 @@ class TerminalModel extends LlmAdapter {
       })
       text = results[0].isError ? 'declined' : 'granted'
     }
-    yield { type: 'block-start', index: 0, blockType: 'text' }
+    if (prompt === 'question') {
+      if (!results.length) return yield * tool('ask_user_question', {
+        questions: [{
+          id: 'mode',
+          header: 'Mode',
+          question: 'Choose output mode',
+          options: [
+            { label: 'Fast', description: 'Quick summary' },
+            { label: 'Deep', description: 'Full analysis' },
+          ],
+        }],
+      })
+      text = results.map(content).join('\n')
+    }
+    let textIndex = 0
+    if (prompt === 'think') {
+      yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+      yield { type: 'reasoning-delta', index: 0, text: 'hidden-cot-step' }
+      yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'hidden-cot-step' } }
+      text = 'thought-done'
+      textIndex = 1
+    }
+    if (prompt === 'steerable') {
+      if (!results.length) return yield * tool('bash', {
+        command: 'sleep 0.45 && echo STEP1_DONE', description: 'Run steerable step',
+      })
+      text = 'unsteered'
+    }
+    const prevUserIdx = messages.slice(0, Math.max(0, index)).findLastIndex(
+      message => message.role === 'user' && message.source.kind === 'user',
+    )
+    if (prevUserIdx >= 0 && content(messages[prevUserIdx]) === 'steerable'
+      && messages.slice(prevUserIdx + 1, index).some(m => m.role === 'tool' && content(m).includes('STEP1_DONE'))) {
+      text = `steered: ${prompt}`
+    }
+    if (prompt === 'slow-ask') {
+      if (!results.length) return yield * tool('bash', {
+        command: 'sleep 0.35 && echo PREP_DONE', description: 'Prepare approval',
+      })
+      if (results.length === 1) return yield * tool('bash', {
+        command: 'printf approved > steer-approval.txt', description: 'Record steering isolation',
+        sandbox_permissions: 'danger-full-access', justification: 'Verify steering draft isolation',
+      })
+      text = results[1].isError ? 'declined' : 'granted'
+    }
+    yield { type: 'block-start', index: textIndex, blockType: 'text' }
     if (prompt === 'wait') {
-      yield { type: 'text-delta', index: 0, text: 'interruptible' }
+      yield { type: 'text-delta', index: textIndex, text: 'interruptible' }
       await new Promise(resolve => {
         if (signal.aborted) resolve()
         else signal.addEventListener('abort', resolve, { once: true })
       })
       signal.throwIfAborted()
     }
-    for (const part of [text.slice(0, 3), text.slice(3)]) yield { type: 'text-delta', index: 0, text: part }
-    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    for (const part of [text.slice(0, 3), text.slice(3)]) yield { type: 'text-delta', index: textIndex, text: part }
+    yield { type: 'block-end', index: textIndex, block: { type: 'text', text } }
     yield { type: 'usage', usage: { inputTokens: 7, outputTokens: 3 } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }

@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-mcp-manager'
+import { createPalette } from './style.ts'
 import { diagnostic, displayPath } from './terminal.ts'
 import { selection } from './sessions.ts'
 import { UsageError, type Options } from './options.ts'
@@ -21,9 +22,11 @@ function rows(items: readonly string[], empty: string): string {
  * Show the active model’s context window and observed input size.
  * @param ctx - Profile services.
  * @param agent - Active Session owner.
+ * @param color - Whether ANSI color is enabled.
  * @returns Latest usage-based estimate and the window reported by the model adapter.
  */
-export function contextView(ctx: Context, agent: Agent): string {
+export function contextView(ctx: Context, agent: Agent, color = false): string {
+  const palette = createPalette(color)
   const state = ctx.sessionProjections.getProjections(agent.session, ['contextPressure', 'contextBreakdown'])
   if ('error' in state) throw state.error
   const { contextPressure, contextBreakdown } = state.values
@@ -31,16 +34,18 @@ export function contextView(ctx: Context, agent: Agent): string {
   const { projectedTokens, pressureTokens, contextWindow } = contextPressure
   const tokens = projectedTokens ?? pressureTokens
   const lines = [
-    `Context window  ${contextWindow ?? 'unknown'}`,
-    `Last input      ${pressureTokens ?? 'not yet reported'}`,
+    palette.key('Context window', 16) + `${contextWindow ?? 'unknown'}`,
+    palette.key('Last input', 16) + `${pressureTokens ?? 'not yet reported'}`,
   ]
   if (tokens !== undefined && contextWindow && contextWindow > 0) {
     const remaining = Math.max(0, contextWindow - tokens)
-    lines.push(`Estimated use   ${Math.round(tokens * 100 / contextWindow)}% · ${remaining} tokens remaining`)
+    const pct = Math.round(tokens * 100 / contextWindow)
+    const pctText = pct >= 80 ? palette.yellow(`${pct}%`) : `${pct}%`
+    lines.push(palette.key('Estimated use', 16) + `${pctText}${palette.dim(' · ')}${remaining} tokens remaining`)
   }
   if (contextBreakdown) {
     const { systemTokens, toolsTokens, messageTokens } = contextBreakdown
-    lines.push(`Approximate     ${systemTokens} system · ${toolsTokens} tools · ${messageTokens} messages`)
+    lines.push(palette.key('Approximate', 16) + palette.dim(`${systemTokens} system · ${toolsTokens} tools · ${messageTokens} messages`))
   }
   return lines.join('\n')
 }
@@ -53,17 +58,20 @@ export function contextView(ctx: Context, agent: Agent): string {
  * @returns Non-secret settings for this terminal.
  */
 export function configView(ctx: Context, agent: Agent, options: Options): string {
+  const palette = createPalette(options.color)
   const { reasoningEffort } = selection(ctx, agent)
   const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
+  const plan = ctx.get('planMode')?.get(agent).active
   return [
-    'Profile      cli',
-    'Sandbox      ' + diagnostic(policy.mode) + ' · ' + displayPath(policy.workspaceRoot),
-    'Effort       ' + diagnostic(reasoningEffort ?? 'default'),
-    'Plan mode    ' + (ctx.get('planMode')?.get(agent).active ? 'on' : 'off'),
-    `History      ${options.historySize} prompts`,
-    `Diff preview ${options.diffLines} lines`,
-    'Color        ' + (options.color ? 'on' : 'off'),
-    'Verbose      ' + (options.verbose ? 'on' : 'off'),
+    palette.key('Profile', 13) + 'cli',
+    palette.key('Sandbox', 13) + (policy.mode === 'read-only' ? palette.yellow(diagnostic(policy.mode)) : diagnostic(policy.mode))
+      + palette.dim(' · ') + displayPath(policy.workspaceRoot),
+    palette.key('Effort', 13) + diagnostic(reasoningEffort ?? 'default'),
+    palette.key('Plan mode', 13) + (plan ? palette.yellow('on') : 'off'),
+    palette.key('History', 13) + `${options.historySize} prompts`,
+    palette.key('Diff preview', 13) + `${options.diffLines} lines`,
+    palette.key('Color', 13) + (options.color ? 'on' : 'off'),
+    palette.key('Verbose', 13) + (options.verbose ? 'on' : 'off'),
   ].join('\n')
 }
 
@@ -76,26 +84,35 @@ function toolNames(ctx: Context, agent: Agent): string[] {
  * @param ctx - Profile services.
  * @param agent - Current tool scope.
  * @param query - Optional name fragment.
+ * @param color - Whether ANSI color is enabled.
  * @returns Registered tools visible to this Agent.
  */
-export function toolsView(ctx: Context, agent: Agent, query: string): string {
+export function toolsView(ctx: Context, agent: Agent, query: string, color = false): string {
+  const palette = createPalette(color)
   const names = toolNames(ctx, agent).filter(name => name.toLowerCase().includes(query.toLowerCase()))
-  return rows(names.map(diagnostic), 'No matching tools')
+  return rows(names.map(name => palette.cyan(diagnostic(name))), 'No matching tools')
 }
 
 /**
  * Group registered MCP tools under their server and connection state.
  * @param ctx - Profile services.
  * @param agent - Current tool scope.
+ * @param color - Whether ANSI color is enabled.
  * @returns Server status and tool names without connection arguments or headers.
  */
-export function mcpView(ctx: Context, agent: Agent): string {
+export function mcpView(ctx: Context, agent: Agent, color = false): string {
+  const palette = createPalette(color)
   const names = toolNames(ctx, agent)
   const servers = ctx.get('mcpManager')?.list() ?? []
   return rows(servers.map(({ name, status }) => {
     const tools = names.filter(tool => tool.startsWith('mcp__' + name + '__'))
-    const details = tools.length ? '\n  ' + tools.map(diagnostic).join(', ') : ''
-    return diagnostic(name) + ' · ' + status.state + details
+    const details = tools.length ? '\n  ' + tools.map(tool => palette.dim(diagnostic(tool))).join(palette.dim(', ')) : ''
+    const state = status.state === 'connected'
+      ? palette.green(status.state)
+      : status.state === 'failed'
+        ? palette.red(status.state)
+        : palette.yellow(status.state)
+    return palette.cyan(diagnostic(name)) + palette.dim(' · ') + state + details
   }), 'No MCP servers configured')
 }
 
@@ -104,15 +121,17 @@ export function mcpView(ctx: Context, agent: Agent): string {
  * @param ctx - Profile services.
  * @param agent - Current root.
  * @param signal - Cancellation of stored child lookups.
+ * @param color - Whether ANSI color is enabled.
  * @returns Durable descendants including unavailable branches.
  */
-export async function agentsView(ctx: Context, agent: Agent, signal: AbortSignal): Promise<string> {
+export async function agentsView(ctx: Context, agent: Agent, signal: AbortSignal, color = false): Promise<string> {
+  const palette = createPalette(color)
   const service = ctx.get('subagents')
   if (!service) throw new UsageError('Subagents are unavailable in this profile')
   const descendants = await service.listDescendants(agent.id, signal)
   return rows(descendants.map((entry) => {
     const detail = entry.kind === 'child' ? entry.activity : entry.reason
-    return diagnostic(entry.path ?? entry.id) + ' · ' + detail
+    return palette.cyan(diagnostic(entry.path ?? entry.id)) + palette.dim(' · ') + detail
   }), 'No subagents in this session')
 }
 
@@ -120,12 +139,21 @@ export async function agentsView(ctx: Context, agent: Agent, signal: AbortSignal
  * List background work owned by the active agent.
  * @param ctx - Profile services.
  * @param agent - Job visibility scope.
+ * @param color - Whether ANSI color is enabled.
  * @returns Job identity and progress without dumping process output.
  */
-export function jobsView(ctx: Context, agent: Agent): string {
+export function jobsView(ctx: Context, agent: Agent, color = false): string {
+  const palette = createPalette(color)
   const jobs = ctx.get('jobs')?.list(agent.id) ?? []
-  return rows(jobs.map(job => diagnostic([job.id, job.status, job.label, job.progress].filter(Boolean).join(' · '))),
-    'No background jobs in this session')
+  return rows(jobs.map((job) => {
+    const parts = [
+      palette.cyan(diagnostic(job.id)),
+      diagnostic(job.status),
+      job.label && diagnostic(job.label),
+      job.progress && palette.dim(diagnostic(job.progress)),
+    ]
+    return parts.filter(Boolean).join(palette.dim(' · '))
+  }), 'No background jobs in this session')
 }
 
 /**

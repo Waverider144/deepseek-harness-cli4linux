@@ -1,4 +1,5 @@
 /** Render the same completed tool views other clients obtain from the scoped tool registry. */
+import { isAbsolute, relative } from 'node:path'
 import { diffLines } from 'diff'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -6,10 +7,15 @@ import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { FileDiff, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { Options } from './options.ts'
+import { createPalette } from './style.ts'
 import { diagnostic, redact } from './terminal.ts'
 
-function tint(text: string, code: number, color: boolean): string {
-  return color ? `\x1b[${code}m${text}\x1b[0m` : text
+function displayDiffPath(filePath: string, cwd?: string): string {
+  if (!cwd) return filePath
+  const rel = relative(cwd, filePath)
+  if (!rel) return '.'
+  if (rel.startsWith('..') || isAbsolute(rel)) return filePath
+  return rel
 }
 
 /**
@@ -18,20 +24,22 @@ function tint(text: string, code: number, color: boolean): string {
  * @param diffs - Tool-provided applied hunks, in file order.
  * @param limit - Total number of lines including hunk labels.
  * @param color - Whether to style additions and deletions.
+ * @param cwd - Optional workspace root to display workspace-relative paths.
  * @returns An optional multiline suffix for stderr.
  */
-export function preview(diffs: FileDiff[], limit: number, color: boolean): string {
+export function preview(diffs: FileDiff[], limit: number, color: boolean, cwd?: string): string {
   if (!limit) return ''
+  const palette = createPalette(color)
   const output: string[] = []
   const add = (text: string): void => { output.push(`    ${text}`) }
-  const clipped = (): string => '\n' + [...output.slice(0, limit - 1), '    …'].join('\n')
+  const clipped = (): string => '\n' + [...output.slice(0, limit - 1), palette.dim('    …')].join('\n')
   for (const { path, oldText, newText } of diffs) {
     if (oldText === newText) continue
     if (output.length >= limit) return clipped()
-    add(tint(diagnostic(path), 36, color))
+    add(palette.cyan(diagnostic(displayDiffPath(path, cwd))))
     if (oldText !== null && (oldText.split('\n', limit + 1).length > limit || newText.split('\n', limit + 1).length > limit)) {
       if (output.length >= limit) return clipped()
-      add('… large change')
+      add(palette.dim('… large change'))
       continue
     }
     const changes = oldText === null
@@ -44,7 +52,8 @@ export function preview(diffs: FileDiff[], limit: number, color: boolean): strin
       for (const line of lines) {
         if (output.length >= limit) return clipped()
         const safe = redact(line)
-        add(tint(`${sign} ${safe.slice(0, 160)}${safe.length > 160 ? '…' : ''}`, change.added ? 32 : 31, color))
+        const text = `${sign} ${safe.slice(0, 160)}${safe.length > 160 ? '…' : ''}`
+        add(change.added ? palette.green(text) : palette.red(text))
       }
     }
   }
@@ -77,6 +86,7 @@ export function progress(
   ctx: Context, agent: Agent, call: SessionEvent<'tool/call'>['data'] | undefined,
   result: SessionEvent<'tool/result'>['data'], options: Options, interactive: boolean,
 ): string {
+  const palette = createPalette(options.color)
   const { message, meta } = result
   let view: ToolResultView | undefined
   if (call && !message.isError) {
@@ -90,10 +100,14 @@ export function progress(
     }
   }
   const detail = summary(view)
-  const status = message.isError ? tint('Failed', 31, options.color) : tint('Done', 32, options.color)
+  const status = message.isError ? palette.red('Failed') : palette.green('Done')
   const text = message.isError || (options.verbose && view?.card !== 'diff')
     ? diagnostic(result.error?.reason ?? extractTextContent(message.content)).slice(0, options.verbose ? 600 : 160)
     : ''
-  const diff = view?.card === 'diff' && (interactive || options.verbose) ? preview(view.diffs, options.diffLines, options.color) : ''
-  return '  ' + [status, detail, text].filter(Boolean).join(' · ') + diff + '\n'
+  const cwd = ctx.workingDirectory.get(agent.session)
+  const diff = view?.card === 'diff' && (interactive || options.verbose)
+    ? preview(view.diffs, options.diffLines, options.color, cwd)
+    : ''
+  const parts = [status, detail && palette.dim(detail), text && (message.isError ? text : palette.dim(text))].filter(Boolean)
+  return '  ' + parts.join(palette.dim(' · ')) + diff + '\n'
 }

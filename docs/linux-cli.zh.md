@@ -70,7 +70,7 @@ deepseek --resume
 deepseek --resume "$SESSION_ID"
 ```
 
-按 Enter 提交，行尾输入 `\` 再按 Enter 继续下一行。上下键浏览历史。输入 `/` 打开命令菜单，继续输入前缀可筛选命令。用上下键选择，按 Enter 执行，Tab 补全，Esc 收起。Tab 也能补全路径和 `@` 后的文件名。终端无法显示菜单时，输入 `/help` 查看命令。`NO_COLOR=1` 或 `--no-color` 关闭配色。
+按 Enter 提交，行尾输入 `\` 再按 Enter 继续下一行。生成或工具执行期间可直接输入内容并按 Enter 加入 steering 队列，会在下一个步骤边界自动送入模型；`Esc` 先清空当前 steering 草稿，草稿为空时连按两次 `Esc` 中断任务。上下键浏览历史。输入 `/` 打开命令菜单，继续输入前缀可筛选命令。用上下键选择，按 Enter 执行，Tab 补全，Esc 收起。Tab 也能补全常见命令参数、路径和 `@` 后的文件名。提示符前缀会显示当前目录简称及 `[plan]`、`[ro]` 等状态标签。终端无法显示菜单时，输入 `/help` 查看分组命令列表。`NO_COLOR=1` 或 `--no-color` 关闭配色。
 
 **2 秒内连按两次 Ctrl+C** 保存并退出 CLI，生成回复或等待审批时也可以退出。**2 秒内连按两次 Esc** 中断本轮任务或丢弃草稿，返回当前会话。中间按其他键会重置计数。空行按 Ctrl+D 也可退出。
 
@@ -102,10 +102,11 @@ cd -
 | `/model [[provider:]id]`、`/models [provider]` | 查看或切换模型，或列出提供商的模型。省略提供商时沿用当前提供商。 |
 | `/effort [level]` | 查看或设置模型支持的推理强度，使用 `default` 恢复默认值。 |
 | `/usage`、`/context` | 查看累计用量或估算的剩余上下文容量。 |
-| `/sessions`、`/resume [id]` | 列出或打开当前目录的会话。省略 ID 时恢复最近的其他会话。 |
+| `/sessions`、`/resume [id]` | 列出或打开当前目录的会话。支持序号（如 `/resume 1`）或 ID 前缀；省略时恢复最近的其他会话。 |
 | `/new`、`/fork` | 新建空白会话，或在一轮对话结束后从当前会话创建分支。 |
 | `/rename <title>`、`/history [count]` | 设置会话标题，或显示最近的单行提示词。 |
 | `/clear` | 清屏，保留当前会话及历史记录。 |
+| `/steering [message\|list\|clear]` | 发送 steering 引导（别名 `/steer`），或查看、清空待发送队列。 |
 | `/diff`、`/diff --stat`、`/diff --staged` | 在只读沙箱中查看本地 Git 变更。默认视图只显示未跟踪文件的文件名。 |
 | `/review [focus]`、`/init [focus]` | 请 Agent 审查变更，或编写项目的 `AGENTS.md`。 |
 | `/plan [message]`、`/plan off` | 进入计划模式并按需提交任务，或退出计划模式。 |
@@ -137,7 +138,7 @@ git diff | deepseek --json "审查变更" >review.json
 
 `--resume` 后的第一个普通参数会被当作会话 ID。用 `--` 分隔省略 ID 的恢复选项与提示词，也可保护以 `-` 开头的提示词。将 `MODEL_ID` 设为已配置的模型 ID 或 `provider:id`。使用 `--help` 查看全部参数，`--version` 输出 Harness 版本。
 
-普通模式将增量回复写入 stdout。提示、工具进度、审批和错误写入 stderr。`--verbose` 增加工具摘要、变更预览和用量，重定向日志前请检查内容。`--json` 的 stdout 为一个 JSON 对象，包含 `code` 和 `text`，任务建立会话后还可包含 `sessionId` 和累计 `usage`，失败时带 `error`。第三方插件向 stdout 写入额外内容会干扰解析。
+普通模式将增量回复写入 stdout。提示、工具进度、审批和错误写入 stderr。`--verbose` 增加推理流摘要、工具详情、变更预览和用量，重定向日志前请检查内容。`--json` 的 stdout 为一个 JSON 对象，包含 `code` 和 `text`，任务建立会话后还可包含 `sessionId` 和累计 `usage`，失败时带 `error`。第三方插件向 stdout 写入额外内容会干扰解析。
 
 | 退出码 | 含义 |
 |---|---|

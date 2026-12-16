@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { UsageError } from './options.ts'
+import { createPalette } from './style.ts'
 import { displayPath } from './terminal.ts'
 
 /**
@@ -45,13 +46,14 @@ export class Directory {
    * @param agent - Live Session owner.
    * @param path - Human-entered directory argument.
    * @param signal - Terminal cancellation.
+   * @param color - Whether ANSI color is enabled.
    */
-  async change(ctx: Context, agent: Agent, path: string, signal: AbortSignal): Promise<void> {
+  async change(ctx: Context, agent: Agent, path: string, signal: AbortSignal, color = false): Promise<void> {
     const before = ctx.workingDirectory.get(agent.session)
     const target = directoryArgument(path, this.previous)
     const after = await ctx.workingDirectory.set(agent, target, signal)
     if (before !== after) this.previous = before
     await ctx.sessions.flush(agent.session)
-    process.stderr.write('Workspace    ' + displayPath(after) + '\n')
+    process.stderr.write(createPalette(color).key('Workspace', 13) + displayPath(after) + '\n')
   }
 }

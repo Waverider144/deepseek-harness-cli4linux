@@ -3,7 +3,41 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-shell'
 import { UsageError } from './options.ts'
+import { createPalette } from './style.ts'
 import { diagnostic, redact } from './terminal.ts'
+
+/**
+ * Colorize redacted git status and unified diff output without invoking external pagers.
+ * @param text - Plain git status and diff text.
+ * @param color - Whether ANSI color is enabled.
+ * @returns Styled diff output, or the original text when color is disabled.
+ */
+export function colorizeDiff(text: string, color: boolean): string {
+  if (!color || !text) return text
+  const palette = createPalette(true)
+  let inDiff = false
+  return text.split('\n').map((line) => {
+    if (line.startsWith('Showing the end of a large diff.')) return palette.yellow(line)
+    if (line.startsWith('diff --git ')) {
+      inDiff = true
+      return palette.bold(line)
+    }
+    if (inDiff) {
+      if (line.startsWith('+++ ') || line.startsWith('--- ')) return palette.bold(line)
+      if (line.startsWith('@@ ')) return palette.cyan(line)
+      if (line.startsWith('+')) return palette.green(line)
+      if (line.startsWith('-')) return palette.red(line)
+      if (/^(?:index |new file mode |deleted file mode |similarity index |rename )/u.test(line)) {
+        return palette.dim(line)
+      }
+      return line
+    }
+    if (line.startsWith('?? ')) return palette.yellow('??') + line.slice(2)
+    if (/^[ MARC][ MD] /u.test(line)) return palette.green(line.slice(0, 2)) + line.slice(2)
+    if (/^[ D][ D] /u.test(line)) return palette.red(line.slice(0, 2)) + line.slice(2)
+    return line
+  }).join('\n')
+}
 
 /**
  * Show pending changes without passing input to a shell or a model. Untracked files are names only.
@@ -11,9 +45,12 @@ import { diagnostic, redact } from './terminal.ts'
  * @param agent - Session with the active workspace.
  * @param option - Optional display choice.
  * @param signal - User interruption.
+ * @param color - Whether ANSI color is enabled.
  * @returns Bounded, terminal-safe Git output.
  */
-export async function workspaceDiff(ctx: Context, agent: Agent, option: string, signal: AbortSignal): Promise<string> {
+export async function workspaceDiff(
+  ctx: Context, agent: Agent, option: string, signal: AbortSignal, color = false,
+): Promise<string> {
   if (!['', '--stat', '--staged', '--cached'].includes(option)) throw new UsageError('Use /diff [--stat|--staged]')
   const shell = ctx.get('shell')
   if (!shell) throw new UsageError('This profile has no shell for /diff')
@@ -41,5 +78,5 @@ export async function workspaceDiff(ctx: Context, agent: Agent, option: string, 
   const text = redact(result.stdout.text).trimEnd()
   if (!text) return option.startsWith('--') && option !== '--stat' ? 'No staged changes' : 'No local changes'
   const notice = result.stdout.truncated ? 'Showing the end of a large diff. Use /diff --stat for a summary.\n' : ''
-  return notice + text
+  return colorizeDiff(notice + text, color)
 }

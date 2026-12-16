@@ -1,10 +1,14 @@
 /** Restore line editing from the active Session and complete names via the mounted filesystem. */
 import type { CompleterResult } from 'node:readline'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
+import { SANDBOX_MODES } from '@deepseek-ai/dsh-sandbox-policy'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { canonicalName } from './catalog.ts'
 import { expandHome } from './directory.ts'
+import { selection, sessions } from './sessions.ts'
 import { printable, redact } from './terminal.ts'
 
 /**
@@ -41,21 +45,90 @@ export async function history(session: Session, limit: number): Promise<string[]
   return [...recent]
 }
 
+async function completeCommandArgs(
+  ctx: Context, cwd: string, commands: readonly string[], name: string, prefix: string, signal: AbortSignal, agent?: Agent,
+): Promise<string[] | undefined> {
+  if (/\s/u.test(prefix)) return undefined
+  switch (name) {
+    case '/help': {
+      const candidates = prefix.startsWith('/') ? commands : commands.map(cmd => cmd.slice(1))
+      return candidates.filter(cmd => cmd.startsWith(prefix))
+    }
+    case '/diff':
+      return ['--stat', '--staged', '--cached'].filter(flag => flag.startsWith(prefix))
+    case '/plan':
+      return ['off'].filter(opt => opt.startsWith(prefix))
+    case '/goal':
+      return ['pause', 'resume', 'edit', 'clear'].filter(opt => opt.startsWith(prefix))
+    case '/steering':
+      return ['list', 'clear'].filter(opt => opt.startsWith(prefix))
+    case '/permissions': {
+      const service = ctx.get('permissionPresets')
+      if (!service) return []
+      const limit = SANDBOX_MODES.indexOf(ctx.sandboxPolicy.defaultMode)
+      return service.names
+        .filter(preset => SANDBOX_MODES.indexOf(service.resolve(preset).sandbox) <= limit && preset.startsWith(prefix))
+    }
+    case '/models':
+      return ctx.llm.listProviders().map(entry => entry.id).filter(id => id.startsWith(prefix))
+    case '/model': {
+      const providers = ctx.llm.listProviders().map(entry => entry.id)
+      const split = prefix.indexOf(':')
+      if (split >= 0) {
+        const provider = prefix.slice(0, split)
+        if (!providers.includes(provider)) return []
+        const models = await ctx.llm.listModels(provider)
+        return models.map(item => `${provider}:${item.id}`).filter(item => item.startsWith(prefix))
+      }
+      const currentProvider = agent ? selection(ctx, agent).provider : ctx.agentDefaultModel.currentSelection().provider
+      const models = providers.includes(currentProvider) ? await ctx.llm.listModels(currentProvider) : []
+      return [...new Set([...models.map(item => item.id), ...providers.map(id => id + ':')])].filter(item => item.startsWith(prefix))
+    }
+    case '/effort': {
+      if (!agent) return ['default'].filter(item => item.startsWith(prefix))
+      const { provider, model } = selection(ctx, agent)
+      const info = await ctx.llm.resolveModelInfo(provider, model, signal)
+      const levels = [...(info.reasoning?.efforts.map(level => level.id) ?? []), 'default']
+      return [...new Set(levels)].filter(level => level.startsWith(prefix))
+    }
+    case '/resume': {
+      const rows = await sessions(ctx, cwd, signal, 'list')
+      return rows.map(row => row.id).filter(id => id.startsWith(prefix))
+    }
+    default:
+      return undefined
+  }
+}
+
 /**
- * Complete slash commands, relative paths, and @file references without reading file contents.
+ * Complete slash commands, command arguments, relative paths, and @file references without reading file contents.
  * @param ctx - Terminal filesystem services.
  * @param cwd - Active Session's working directory.
  * @param commands - Names available in this Session.
  * @param line - Text before the cursor.
  * @param signal - Current prompt lifetime.
+ * @param agent - Optional active root for model and effort completions.
  * @returns Matches and the exact suffix readline can replace.
  */
 export async function complete(
-  ctx: Context, cwd: string, commands: readonly string[], line: string, signal: AbortSignal,
+  ctx: Context, cwd: string, commands: readonly string[], line: string, signal: AbortSignal, agent?: Agent,
 ): Promise<CompleterResult> {
   const change = /^\/?cd\s+(.*)$/u.exec(line)
   const word = change?.[1] ?? line.match(/\S*$/u)?.[0] ?? ''
-  if (!change && line.startsWith('/')) return [commands.filter(command => command.startsWith(line)), line]
+  if (!change && line.startsWith('/') && !/\s/u.test(line)) {
+    return [commands.filter(command => command.startsWith(line)), line]
+  }
+  const argMatch = !change ? /^(\/[a-z0-9_?-]+)\s+(.*)$/iu.exec(line) : null
+  if (argMatch) {
+    const [, cmd = '', rest = ''] = argMatch
+    try {
+      const matches = await completeCommandArgs(ctx, cwd, commands, canonicalName(cmd.toLowerCase()), rest, signal, agent)
+      if (matches !== undefined) return [matches, rest]
+    } catch (error) {
+      if (!signal.aborted) process.stderr.write(`\nCompletion failed · ${redact(error)}\n`)
+      return [[], rest]
+    }
+  }
   if (change && (word === '~' || word === '..')) return [[word + '/'], word]
   const quote = change && /^['"]/u.test(word) ? word.slice(0, 1) : ''
   const path = change ? word.slice(quote.length) : word.replace(/^@/u, '')

@@ -70,7 +70,7 @@ deepseek --resume
 deepseek --resume "$SESSION_ID"
 ```
 
-Press Enter to submit. End a line with `\` and press Enter to continue. Up and Down recall input. Type `/` to browse commands, type a prefix to narrow the list, then use Up and Down to select an entry. Enter runs the selection, Tab completes it, and Esc hides the menu. Tab also completes paths and file names after `@`. Use `/help` on terminals without a menu. `NO_COLOR=1` or `--no-color` disables colors.
+Press Enter to submit. End a line with `\` and press Enter to continue. While a turn is running, type and press Enter to queue mid-turn steering for the next step boundary; `Esc` clears a typed steering draft first before double `Esc` interrupts the turn. Up and Down recall input. Type `/` to browse commands, type a prefix to narrow the list, then use Up and Down to select an entry. Enter runs the selection, Tab completes it, and Esc hides the menu. Tab also completes common command arguments, paths and file names after `@`. The prompt shows the current directory name and state badges such as `[plan]` or `[ro]`. Use `/help` on terminals without a menu. `NO_COLOR=1` or `--no-color` disables colors.
 
 Press **Ctrl+C twice** within two seconds to save and exit, including during a reply or approval. Press **Esc twice** within two seconds to interrupt the current task or discard a draft and return to the same conversation. Another key resets the count. Ctrl+D on an empty prompt also exits.
 
@@ -102,10 +102,11 @@ The conversation keeps its ID and context. Subsequent file operations, shell cal
 | `/model [[provider:]id]`, `/models [provider]` | Show or switch models, or list a provider's models. A bare ID keeps the current provider. |
 | `/effort [level]` | Show supported reasoning levels, choose one or use `default` to reset. |
 | `/usage`, `/context` | Show cumulative token counts or the estimated remaining context. |
-| `/sessions`, `/resume [id]` | List or open conversations here. Omit the ID for the latest other conversation. |
+| `/sessions`, `/resume [id]` | List or open conversations here by index, ID prefix or full ID. Omit the ID for the latest other conversation. |
 | `/new`, `/fork` | Start an empty session or branch a conversation after a turn ends. |
 | `/rename <title>`, `/history [count]` | Set the title or display recent single-line prompts. |
 | `/clear` | Clear the screen and keep the session and history. |
+| `/steering [message\|list\|clear]` | Queue steering guidance (alias `/steer`), or list and clear pending steering. |
 | `/diff`, `/diff --stat`, `/diff --staged` | Inspect local Git changes in a read-only sandbox. Untracked files appear by name in the default view. |
 | `/review [focus]`, `/init [focus]` | Ask the agent to review changes or prepare repository guidance in `AGENTS.md`. |
 | `/plan [message]`, `/plan off` | Enter plan mode, optionally submit a task, or leave plan mode. |
@@ -137,7 +138,7 @@ git diff | deepseek --json "审查变更" >review.json
 
 The first ordinary argument after `--resume` is a session ID. Use `--` to separate a prompt from an omitted ID or to protect a prompt starting with `-`. Set `MODEL_ID` to a configured model ID or `provider:id`. Use `--help` for all options and `--version` for the Harness version.
 
-Plain output streams replies to stdout. Prompts, tool progress, approvals and errors go to stderr. `--verbose` adds tool summaries, change previews and usage. Check the contents before redirecting logs. `--json` writes one JSON object to stdout with `code` and `text`. Tasks with a session can also include `sessionId` and cumulative `usage`. Failures include `error`. Additional stdout writes from third-party plugins can interfere with parsing.
+Plain output streams replies to stdout. Prompts, tool progress, approvals and errors go to stderr. `--verbose` adds reasoning output, tool summaries, change previews and usage. Check the contents before redirecting logs. `--json` writes one JSON object to stdout with `code` and `text`. Tasks with a session can also include `sessionId` and cumulative `usage`. Failures include `error`. Additional stdout writes from third-party plugins can interfere with parsing.
 
 | Exit status | Meaning |
 |---|---|

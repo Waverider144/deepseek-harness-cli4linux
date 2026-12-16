@@ -1,4 +1,5 @@
 /** Native line-oriented terminal application for a dsh profile. */
+import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
@@ -13,8 +14,12 @@ import { catalog } from './catalog.ts'
 import { command, status, usage, usageLine } from './commands.ts'
 import { HELP, parseOptions, taskInput, UsageError, type Options } from './options.ts'
 import { forkSession, openSession, releaseSession } from './sessions.ts'
-import { diagnostic, Terminal } from './terminal.ts'
+import { clipText, createPalette } from './style.ts'
+import { diagnostic, displayPath, Terminal } from './terminal.ts'
 import { submit, type Result, type Submission } from './turn.ts'
+
+export { HELP, parseOptions } from './options.ts'
+export { diagnostic } from './terminal.ts'
 
 /** Loader entry for the native terminal app. */
 export const name = 'cli-app'
@@ -39,29 +44,58 @@ export const inject = [
   'agentPresets', 'sessionQuery', 'sessionProjections', 'workingDirectory', 'sandboxPolicy', 'commands',
 ]
 
-function report(result: Result, json: boolean): number {
-  if (result.error) process.stderr.write(`dsh: ${result.error}\n`)
+function report(result: Result, json: boolean, color = false): number {
+  if (result.error) {
+    const label = createPalette(color).red('dsh:')
+    process.stderr.write(`${label} ${result.error}\n`)
+  }
   if (json) process.stdout.write(JSON.stringify(result) + '\n')
   return result.code
 }
 
+function promptStatus(ctx: Context, handle: AgentHandle, color: boolean): string {
+  const palette = createPalette(color)
+  const { agent } = handle
+  const columns = process.stderr.columns || 80
+  const parts: string[] = []
+  if (columns >= 48) {
+    const dir = ctx.workingDirectory.get(agent.session)
+    const leaf = displayPath(basename(dir) || dir)
+    parts.push(palette.dim(clipText(leaf, 24)))
+  }
+  if (ctx.get('planMode')?.get(agent).active) {
+    parts.push(palette.yellow('[plan]'))
+  }
+  const permission = ctx.get('permissionPresets')?.current(agent.session) ?? ctx.sandboxPolicy.resolve({ session: agent.session }).mode
+  if (permission === 'read-only') {
+    parts.push(palette.yellow('[ro]'))
+  }
+  return parts.length ? parts.join(' ') + ' ' : ''
+}
+
 async function interact(ctx: Context, options: Options, initial: AgentHandle, signal: AbortSignal): Promise<void> {
+  const palette = createPalette(options.color)
   let handle = initial
   let directory = new Directory()
   const cwd = (): string => ctx.workingDirectory.get(handle.agent.session)
   const commands = (): ReadonlyMap<string, string> => catalog(ctx, handle.agent)
-  const terminal = new Terminal(options, (line, signal) => complete(ctx, cwd(), [...commands().keys()], line, signal), commands)
+  const terminal = new Terminal(
+    options,
+    (line, signal) => complete(ctx, cwd(), [...commands().keys()], line, signal, handle.agent),
+    commands,
+    () => promptStatus(ctx, handle, options.color),
+  )
   const running = (): boolean => !terminal.closed && !signal.aborted
   const close = (): void => { terminal.close() }
   signal.addEventListener('abort', close, { once: true })
   try {
     const narrow = (process.stderr.columns || 80) < 64
-    process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  / for commands\n')
+    process.stderr.write(palette.accent('DeepSeek Harness CLI') + palette.dim('  ·  / for commands') + '\n\n')
     terminal.replaceHistory(await history(handle.agent.session, options.historySize))
-    status(ctx, handle.agent)
-    process.stderr.write(narrow
-      ? 'cd <path> · Esc×2 stop · Ctrl+C×2 exit\n'
-      : 'cd <path>  ·  Esc twice to interrupt  ·  Ctrl+C twice to exit\n')
+    status(ctx, handle.agent, options.color)
+    process.stderr.write('\n' + palette.dim(narrow
+      ? 'cd <path> · Esc×2 stop · Ctrl+C×2 exit'
+      : 'cd <path>  ·  Esc twice to interrupt  ·  Ctrl+C twice to exit') + '\n\n')
     while (running()) {
       const input = await terminal.read()
       if (!input || !input.text.trim()) continue
@@ -81,7 +115,7 @@ async function interact(ctx: Context, options: Options, initial: AgentHandle, si
             directory = new Directory()
             await releaseSession(ctx, previous)
             terminal.replaceHistory(await history(next.agent.session, options.historySize))
-            status(ctx, next.agent)
+            status(ctx, next.agent, options.color)
             continue
           }
           if (action.kind !== 'submit') continue
@@ -89,11 +123,13 @@ async function interact(ctx: Context, options: Options, initial: AgentHandle, si
         }
         const result = await submit(ctx, agent, submission, input.signal, options, terminal)
         if (running()) {
-          report(result, false)
-          if (options.verbose) process.stderr.write(usageLine(usage(ctx, agent)) + '\n')
+          report(result, false, options.color)
+          if (options.verbose) process.stderr.write(usageLine(usage(ctx, agent), options.color) + '\n')
         }
       } catch (error) {
-        if (!input.signal.aborted) process.stderr.write(`dsh: ${diagnostic(error)}\n`)
+        if (!input.signal.aborted) {
+          process.stderr.write(`${palette.red('dsh:')} ${diagnostic(error)}\n`)
+        }
       }
     }
   } finally {
@@ -141,23 +177,23 @@ async function run(ctx: Context, config: Config, signal: AbortSignal): Promise<n
     const { agent } = handle
     let result: Result
     try {
-      if (options.verbose) status(ctx, agent)
+      if (options.verbose) status(ctx, agent, options.color)
       const response = await submit(ctx, agent, prompt, signal, options)
-      if (signal.aborted) return report({ code: 130, text: response.text, sessionId: agent.id, error: 'Interrupted' }, json)
+      if (signal.aborted) return report({ code: 130, text: response.text, sessionId: agent.id, error: 'Interrupted' }, json, options.color)
       const totals = usage(ctx, agent)
       result = { ...response, sessionId: agent.id, usage: totals }
-      if (options.verbose) process.stderr.write(usageLine(totals) + '\n')
+      if (options.verbose) process.stderr.write(usageLine(totals, options.color) + '\n')
     } finally {
       // The structural owner drains its own handles on profile shutdown.
       // Do not flush a persistence writer that the Loader has already closed.
       if (!signal.aborted) await releaseSession(ctx, handle)
     }
-    return report(result, json)
+    return report(result, json, options.color)
   } catch (error) {
-    if (signal.aborted) return report({ code: 130, text: '', error: 'Interrupted' }, json)
+    if (signal.aborted) return report({ code: 130, text: '', error: 'Interrupted' }, json, options.color)
     const missing = error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
     const code = error instanceof UsageError || missing ? 2 : 1
-    return report({ code, text: '', error: diagnostic(error) }, json)
+    return report({ code, text: '', error: diagnostic(error) }, json, options.color)
   }
 }
 

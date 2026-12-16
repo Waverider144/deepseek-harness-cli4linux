@@ -6,7 +6,17 @@ import { Shortcuts } from './keyboard.ts'
 import { createInterface, type Interface } from 'node:readline/promises'
 import { stripVTControlCharacters } from 'node:util'
 import type { Options } from './options.ts'
+import { SteeringDraft } from './steering.ts'
+import { createPalette, type Palette } from './style.ts'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
+
+/** Callbacks for capturing mid-turn steering input without interfering with readline prompts. */
+export interface SteeringHandlers {
+  /** Submit a completed steering line or pasted block. */
+  onSubmit(text: string): void
+  /** Update the live single-line steering draft preview (empty string clears it). */
+  onDraftChange(draft: string): void
+}
 
 /**
  * Remove terminal control codes from untrusted text, including split escape sequences.
@@ -51,10 +61,17 @@ export function displayPath(path: string): string {
 
 type Keystroke = [value: string | undefined, key: Key]
 
+const TAB_ARG_COMMANDS = /^\/?(?:cd|help|model|models|permissions?|approvals?|effort|resume|switch|diff|plan|goal|steer(?:ing)?)\s/u
+
 /** Owns raw-mode Ctrl+C, input cancellation and EOF for the lifetime of one REPL. */
 export class Terminal {
   private readonly history: string[] = []
   private readonly lines: Interface
+  private readonly palette: Palette
+  private readonly steerDraft = new SteeringDraft()
+  private steerHandlers: SteeringHandlers | undefined
+  private steerLines: string[] = []
+  private steerFlushScheduled = false
   private mode: 'prompt' | 'continuation' | 'approval' | 'busy' = 'busy'
   private readonly shortcuts = new Shortcuts()
   private readonly lifetime = new AbortController()
@@ -62,10 +79,12 @@ export class Terminal {
   private current = new AbortController()
 
   constructor(
-    private readonly options: Options,
+    options: Options,
     complete: (line: string, signal: AbortSignal) => Promise<CompleterResult>,
     catalog: () => ReadonlyMap<string, string>,
+    private readonly promptPrefix?: () => string,
   ) {
+    this.palette = createPalette(options.color)
     // Check shortcuts before readline edits a draft or accepts a decision.
     const input = new PassThrough()
     let pending: { signal: AbortSignal; keys: Keystroke[] } | undefined
@@ -96,7 +115,7 @@ export class Terminal {
       const first = lines[0]
       if (first && (this.mode === 'approval' || redact(first) !== first)) lines.shift()
     })
-    const menu = new CommandMenu(this.lines, catalog)
+    const menu = new CommandMenu(this.lines, catalog, options.color)
     const keyboard = process.stdin
     const raw = keyboard.isRaw
     const close = (): void => { this.close() }
@@ -110,11 +129,54 @@ export class Terminal {
         if (!this.closed && this.mode === 'prompt' && !this.current.signal.aborted) menu.draw()
       })
     }
+    const scheduleSteerFlush = (): void => {
+      if (this.steerFlushScheduled) return
+      this.steerFlushScheduled = true
+      queueMicrotask(() => {
+        this.steerFlushScheduled = false
+        const combined = this.steerLines.splice(0).join('\n').trim()
+        if (combined && !this.closed && !this.current.signal.aborted) {
+          this.steerHandlers?.onSubmit(combined)
+        }
+      })
+    }
+    const handleBusyKey = (value: string | undefined, key: Key): void => {
+      if (!this.steerHandlers || this.current.signal.aborted) return
+      if (key.name === 'return' || key.name === 'enter') {
+        const line = this.steerDraft.take()
+        this.steerHandlers.onDraftChange('')
+        this.steerLines.push(line)
+        scheduleSteerFlush()
+        return
+      }
+      if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
+        if (this.steerDraft.backspace()) this.steerHandlers.onDraftChange(this.steerDraft.text)
+        return
+      }
+      if (key.ctrl && key.name === 'u') {
+        if (this.steerDraft.clear()) this.steerHandlers.onDraftChange('')
+        return
+      }
+      if (key.ctrl && key.name === 'w') {
+        if (this.steerDraft.deleteWord()) this.steerHandlers.onDraftChange(this.steerDraft.text)
+        return
+      }
+      if (value && !key.ctrl && !key.meta && !/[\r\n\t\x7f\x1b]/u.test(value)) {
+        this.steerDraft.append(value)
+        this.steerHandlers.onDraftChange(this.steerDraft.text)
+      }
+    }
     const press = (value: string | undefined, key: Key): void => {
       if (this.closed) return
       const action = this.shortcuts.press(key, performance.now())
       if (!action && pending?.signal === this.current.signal) {
         pending.keys.push([value, key])
+        return
+      }
+      if (this.mode === 'busy' && this.steerHandlers && action === 'confirm-interrupt' && !this.steerDraft.empty) {
+        this.shortcuts.reset()
+        this.steerDraft.clear()
+        this.steerHandlers.onDraftChange('')
         return
       }
       if (!action && this.mode === 'prompt') {
@@ -138,26 +200,34 @@ export class Terminal {
         if (this.mode !== 'busy' && process.env.TERM !== 'dumb') process.stderr.write('\r\x1b[2K')
         // Cancelling an active readline question clears its line. Remove any
         // partial paste that arrived after the question had already resolved.
+        this.steerDraft.clear()
+        this.steerLines.length = 0
+        this.steerHandlers?.onDraftChange('')
         this.current.abort()
         this.discardDraft()
       } else if (action) {
         const hint = action === 'confirm-exit' ? 'Press Ctrl+C again to exit' : 'Press Esc again to interrupt'
         const inline = this.mode !== 'busy' && process.env.TERM !== 'dumb' && this.lines.getCursorPos().rows === 0
-        process.stderr.write((inline ? '\r\x1b[2K' : '\n') + hint + '\n')
+        process.stderr.write((inline ? '\r\x1b[2K' : '\n') + this.palette.yellow(hint) + '\n')
         if (this.mode !== 'busy') {
           this.lines.prompt(true)
           if (process.env.TERM === 'dumb') process.stderr.write(this.lines.line)
         }
-      } else if (!this.current.signal.aborted && this.mode !== 'busy') {
+      } else if (this.mode === 'busy') {
+        handleBusyKey(value, key)
+      } else if (!this.current.signal.aborted) {
         // A Tab followed immediately by Enter in one input chunk normally
-        // counts as pasted whitespace. Give directory completion its own key.
-        if (key.name === 'tab' && this.mode === 'prompt' && /^\/?cd\s/u.test(this.lines.line)) input.write('\t')
+        // counts as pasted whitespace. Give command and directory completion its own key.
+        if (key.name === 'tab' && this.mode === 'prompt' && TAB_ARG_COMMANDS.test(this.lines.line)) input.write('\t')
         else this.lines.write(value, key)
         if (this.mode === 'prompt' && this.lines.line.startsWith('/')) scheduleMenu()
       }
     }
     this.lines.once('close', () => {
       menu.hide()
+      this.steerDraft.clear()
+      this.steerLines.length = 0
+      this.steerHandlers = undefined
       keyboard.off('keypress', press)
       keyboard.off('end', close)
       keyboard.pause()
@@ -171,6 +241,22 @@ export class Terminal {
     keyboard.once('end', close)
     keyboard.on('keypress', press)
     keyboard.resume()
+  }
+
+  /**
+   * Enable mid-turn steering input capture while the agent is busy.
+   * @param handlers - Submission and draft preview callbacks owned by the active turn.
+   * @returns Disposer that clears buffered draft input and detaches handlers.
+   */
+  beginTurn(handlers: SteeringHandlers): () => void {
+    this.steerDraft.clear()
+    this.steerLines.length = 0
+    this.steerHandlers = handlers
+    return () => {
+      this.steerDraft.clear()
+      this.steerLines.length = 0
+      if (this.steerHandlers === handlers) this.steerHandlers = undefined
+    }
   }
 
   /**
@@ -193,7 +279,7 @@ export class Terminal {
    * @returns A cyan label when color is enabled.
    */
   accent(text: string): string {
-    return this.options.color ? `\x1b[1;36m${text}\x1b[0m` : text
+    return this.palette.accent(text)
   }
 
   /** Whether the terminal input has closed and pending prompts have been cancelled. */
@@ -222,7 +308,9 @@ export class Terminal {
     try {
       while (!signal.aborted) {
         this.mode = text ? 'continuation' : 'prompt'
-        const first = await this.lines.question(this.accent(text ? '… ' : '› '), { signal })
+        const prefix = !text && this.promptPrefix ? this.promptPrefix() : ''
+        const prompt = text ? this.accent('… ') : prefix + this.accent('› ')
+        const first = await this.lines.question(prompt, { signal })
         signal.throwIfAborted()
         const lines = [first, ...pasted.splice(0)]
         for (const [index, line] of lines.entries()) {
@@ -242,6 +330,33 @@ export class Terminal {
     return undefined
   }
 
+  private promptModal(description: string, signal: AbortSignal, question: string): Promise<string | undefined> {
+    const answer = this.pending.then(async (): Promise<string | undefined> => {
+      const cancelled = (): boolean => signal.aborted || this.closed
+      if (cancelled()) return undefined
+      this.discardDraft()
+      const previous = this.history.splice(0)
+      this.mode = 'approval'
+      try {
+        if (description) process.stderr.write(description + '\n')
+        const response = await this.lines.question(question, { signal })
+        if (cancelled()) return undefined
+        return response.trim()
+      } catch (error) {
+        if (cancelled()) return undefined
+        throw error
+      } finally {
+        this.mode = 'busy'
+        this.replaceHistory(previous)
+        if (!this.closed && !signal.aborted && !this.steerDraft.empty) {
+          this.steerHandlers?.onDraftChange(this.steerDraft.text)
+        }
+      }
+    })
+    this.pending = answer.then(() => {}, () => {})
+    return answer
+  }
+
   /**
    * Serialize concurrent asks. Only an explicit response to the active prompt grants access.
    * @param description - Operation and scope supplied by the approval bridge.
@@ -249,27 +364,20 @@ export class Terminal {
    * @param question - Confirmation shown directly below the full request.
    * @returns A single-use grant, rejection or cancellation.
    */
-  approve(description: string, signal: AbortSignal, question = 'Allow once? [y/N] '): Promise<ApprovalOutcome> {
-    const answer = this.pending.then(async (): Promise<ApprovalOutcome> => {
-      const cancelled = (): boolean => signal.aborted || this.closed
-      if (cancelled()) return 'cancelled'
-      this.discardDraft()
-      const previous = this.history.splice(0)
-      this.mode = 'approval'
-      try {
-        process.stderr.write(description + '\n')
-        const response = await this.lines.question(question, { signal })
-        if (cancelled()) return 'cancelled'
-        return /^(y|yes)$/iu.test(response.trim()) ? 'allowed-once' : 'rejected'
-      } catch (error) {
-        if (cancelled()) return 'cancelled'
-        throw error
-      } finally {
-        this.mode = 'busy'
-        this.replaceHistory(previous)
-      }
-    })
-    this.pending = answer.then(() => {}, () => {})
-    return answer
+  async approve(description: string, signal: AbortSignal, question = 'Allow once? [y/N] '): Promise<ApprovalOutcome> {
+    const response = await this.promptModal(description, signal, question)
+    if (response === undefined) return 'cancelled'
+    return /^(y|yes)$/iu.test(response) ? 'allowed-once' : 'rejected'
+  }
+
+  /**
+   * Ask a serialized non-history question during a turn without risking pasted auto-answers.
+   * @param description - Context or numbered options printed above the prompt.
+   * @param signal - Joined request and turn cancellation.
+   * @param question - Prompt label shown to the user.
+   * @returns Trimmed user input, or undefined when cancelled or closed.
+   */
+  ask(description: string, signal: AbortSignal, question: string): Promise<string | undefined> {
+    return this.promptModal(description, signal, question)
   }
 }

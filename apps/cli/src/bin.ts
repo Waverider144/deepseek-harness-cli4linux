@@ -57,6 +57,23 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
           terminalError(message, json)
           return
         }
+        if (invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
+          const end = invocation.args.indexOf('--')
+          const flags = end < 0 ? invocation.args : invocation.args.slice(0, end)
+          if (flags.includes('-h') || flags.includes('--help')) {
+            const { HELP, parseOptions, diagnostic } = await import('@deepseek-ai/dsh-cli-app')
+            try {
+              const options = parseOptions(invocation.args)
+              if (options.help) {
+                process.stdout.write(json ? JSON.stringify({ code: 0, text: HELP }) + '\n' : HELP)
+                return
+              }
+            } catch (error) {
+              terminalError(diagnostic(error), json)
+              return
+            }
+          }
+        }
       }
       const { runProfile } = await import('./profile-boot.ts')
       try {

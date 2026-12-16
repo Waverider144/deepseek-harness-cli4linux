@@ -7,6 +7,11 @@ type Shortcut = 'exit' | 'interrupt'
 export class Shortcuts {
   private first: { action: Shortcut; time: number } | undefined
 
+  /** Clear any pending first-press confirmation. */
+  reset(): void {
+    this.first = undefined
+  }
+
   /**
    * Consume one key, retaining only an unconfirmed shortcut for the next press.
    * @param key - One decoded terminal key. Escape-prefixed arrows and Alt chords are ordinary keys.
