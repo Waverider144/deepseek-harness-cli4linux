@@ -1058,6 +1058,7 @@ const requiredStartupEntryIds = new Set<string>([
   'web-runtime',
   'modules',
   'connection',
+  'cli-app',
   'headless-runner',
   'acp',
   'sdk-jsonrpc-server',

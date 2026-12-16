@@ -71,7 +71,10 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       } catch (error) {
         if (terminal) {
           // A raw startup report can contain secrets from plugin configuration.
-          terminalError('Could not start the cli profile. Check its configuration, patches and installation.', json)
+          const failed = error instanceof StartupError
+            ? error.entries.filter(entry => entry.required).map(entry => entry.id).join(', ') : ''
+          const detail = failed ? ` (required plugins: ${failed})` : ''
+          terminalError(`Could not start the cli profile${detail}. Check its configuration, patches and installation.`, json)
           return
         }
         if (!(error instanceof StartupError)) throw error

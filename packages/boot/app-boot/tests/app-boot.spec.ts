@@ -750,6 +750,7 @@ describe('auditStartupEntries', () => {
     'web-runtime',
     'modules',
     'connection',
+    'cli-app',
     'headless-runner',
     'acp',
     'sdk-jsonrpc-server',
