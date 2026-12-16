@@ -33,6 +33,10 @@ class TerminalModel extends LlmAdapter {
     if (messages.some(item => item.source.kind === 'agent-message' && content(item).includes('inspect-fixture-child'))) {
       text = 'offline child finished'
     }
+    if (prompt === 'mcp') {
+      if (!results.length) return yield * tool('mcp__fixture__greet', { name: '松树' })
+      text = results.map(content).join('\n')
+    }
     if (prompt === 'delegate') {
       if (!results.length) return yield * tool('subagent', { description: 'Inspect fixture child', prompt: 'inspect-fixture-child' })
       const notice = messages.slice(index + 1).find(item => item.source.kind === 'subagent-settled')

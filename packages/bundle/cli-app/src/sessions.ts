@@ -40,6 +40,7 @@ function local(header: SessionHeader, cwd: string): boolean {
 const identity = ['agentPreset', 'workingDirectory', 'workingDirectoryHost'] as const
 const recency = [...identity, 'sessionListMetadata'] as const
 const summary = [...recency, 'title'] as const
+type SessionRow = { id: SessionId; time: number; title: string | null }
 
 async function metadata(ctx: Context, header: SessionHeader, signal: AbortSignal, mode: 'list' | 'resume') {
   const keys = mode === 'list' ? summary : recency
@@ -64,9 +65,9 @@ async function metadata(ctx: Context, header: SessionHeader, signal: AbortSignal
  * @param mode - Display the list or identify the latest prompt for resumption.
  * @returns CLI Sessions ordered by their last human prompt.
  */
-export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, mode: 'list' | 'resume') {
+export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, mode: 'list' | 'resume'): Promise<SessionRow[]> {
   const records = await ctx.sessionQuery.listSessions(signal)
-  const result: { id: SessionId; time: number; title: string | null }[] = []
+  const result: SessionRow[] = []
   for (const { header } of records) {
     signal.throwIfAborted()
     if (!header.id.startsWith('cli-') || !local(header, cwd)) continue
@@ -88,7 +89,9 @@ export async function sessions(ctx: Context, cwd: string, signal: AbortSignal, m
  * @param signal - Startup cancellation.
  * @returns The exclusively owned Agent handle.
  */
-export async function openSession(ctx: Context, cwd: string, resume: string | undefined, model: string | undefined, signal: AbortSignal): Promise<AgentHandle> {
+export async function openSession(
+  ctx: Context, cwd: string, resume: string | undefined, model: string | undefined, signal: AbortSignal,
+): Promise<AgentHandle> {
   if (!ctx.get('sessionPersistence')) throw new UsageError('The cli profile needs Session persistence to save and resume tasks')
   const defaults = ctx.agentDefaultModel.currentSelection()
   if (resume === undefined) {
@@ -96,7 +99,7 @@ export async function openSession(ctx: Context, cwd: string, resume: string | un
     return ctx.agents.create({
       sessionId: brandString<SessionId>(`cli-${randomUUID()}`),
       meta: { cwd }, agentOptions, signal,
-      setup: scope => { installModelSelection(scope) },
+      setup: (scope) => { installModelSelection(scope) },
     })
   }
   const id = resume || (await sessions(ctx, cwd, signal, 'resume'))[0]?.id
@@ -105,11 +108,15 @@ export async function openSession(ctx: Context, cwd: string, resume: string | un
   const sessionId = brandString<SessionId>(id)
   if (ctx.agents.get(sessionId)) throw new UsageError('Session already open')
   const incompatible = (): UsageError => new UsageError(`Session ${id} is not a standalone session in this workspace`)
-  using observed = await ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
-  const snapshot = ctx.sessionProjections.getProjections(observed.data, identity)
-  if ('error' in snapshot) throw snapshot.error
-  const { values } = snapshot
-  if (!local(observed.header, cwd) || values.agentPreset !== null || values.workingDirectory !== cwd || values.workingDirectoryHost) throw incompatible()
+  // Release the read handle before taking the writer lease. Recheck its identity in setup.
+  {
+    using observed = await ctx.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
+    const snapshot = ctx.sessionProjections.getProjections(observed.data, identity)
+    if ('error' in snapshot) throw snapshot.error
+    const { values } = snapshot
+    if (!local(observed.header, cwd) || values.agentPreset !== null
+      || values.workingDirectory !== cwd || values.workingDirectoryHost) throw incompatible()
+  }
   return ctx.agents.resume({
     resumeSessionId: sessionId, agentOptions: defaults, signal,
     setup(scope, agent) {

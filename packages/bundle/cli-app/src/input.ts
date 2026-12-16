@@ -18,8 +18,8 @@ export async function history(session: Session, limit: number): Promise<string[]
   const events = await session.readEvents()
   const recent = new Set<string>()
   for (let index = events.length - 1; index >= 0 && recent.size < limit; index--) {
-    const event = events[index]!
-    if (event.type !== 'user/message' || event.data.source.kind !== 'user') continue
+    const event = events[index]
+    if (event?.type !== 'user/message' || event.data.source.kind !== 'user') continue
     const line = extractTextContent(event.data.content)
     // Don't turn a batch prompt into a local command, or insert control characters.
     if (line.trim() && !line.trimStart().startsWith('/') && !/[\r\n\t]/u.test(line) && redact(line) === line) {
@@ -37,7 +37,7 @@ export async function history(session: Session, limit: number): Promise<string[]
  * @returns Matches and the exact suffix readline can replace.
  */
 export async function complete(ctx: Context, line: string, signal: AbortSignal): Promise<CompleterResult> {
-  const word = line.match(/\S*$/u)![0]
+  const word = line.match(/\S*$/u)?.[0] ?? ''
   if (line.startsWith('/')) return [Object.keys(COMMANDS).filter(command => command.startsWith(line)), line]
   const path = word.startsWith('@') ? word.slice(1) : word
   const slash = path.lastIndexOf('/') + 1

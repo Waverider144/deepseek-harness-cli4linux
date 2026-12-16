@@ -66,6 +66,9 @@
       "path": "../../llm/token-meter"
     },
     {
+      "path": "../../mcp/mcp-manager"
+    },
+    {
       "path": "../../util/error"
     },
     {

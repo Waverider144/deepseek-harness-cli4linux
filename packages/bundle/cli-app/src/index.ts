@@ -4,6 +4,7 @@ import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-fs'
+import type {} from '@deepseek-ai/dsh-mcp-manager'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import z from '@deepseek-ai/schemastery'
 import { complete, history } from './input.ts'
@@ -45,7 +46,7 @@ function report(result: Result, json: boolean): number {
 async function interact(ctx: Context, options: Options, cwd: string, initial: AgentHandle, signal: AbortSignal): Promise<void> {
   let handle = initial
   const terminal = new Terminal(options, (line, signal) => complete(ctx, line, signal))
-  const close = (): void => terminal.close()
+  const close = (): void => { terminal.close() }
   signal.addEventListener('abort', close, { once: true })
   try {
     process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  /help for commands\n')
@@ -85,10 +86,10 @@ async function interact(ctx: Context, options: Options, cwd: string, initial: Ag
 }
 
 async function run(ctx: Context, config: Config, signal: AbortSignal): Promise<number> {
-  const args = ctx.get('cmdlineArgs')!.get()
+  const args = ctx.get('cmdlineArgs')?.get() ?? []
   let options: Options
   try {
-    options = { ...parseOptions(args), ...config }
+    options = { ...parseOptions(args), historySize: config.historySize, diffLines: config.diffLines }
   } catch (error) {
     const end = args.indexOf('--')
     const flags = end < 0 ? args : args.slice(0, end)
@@ -105,6 +106,14 @@ async function run(ctx: Context, config: Config, signal: AbortSignal): Promise<n
     const interactive = !json && options.prompt === undefined && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY
     const prompt = interactive ? '' : await taskInput(options.prompt ?? '', signal)
     if (!interactive && !prompt.trim()) throw new UsageError('Provide a prompt or pipe input. Use dsh cli --help for examples.')
+    // The manager connects after Loader startup. Give the first prompt the same
+    // discovery budget as the SDK without holding up help or waiting for retries.
+    const manager = ctx.get('mcpManager')
+    if (manager?.list().length) {
+      const pending = await manager.whenSettled(AbortSignal.any([signal, AbortSignal.timeout(5_000)]))
+      signal.throwIfAborted()
+      if (pending.length) process.stderr.write(`MCP still connecting · ${diagnostic(pending.join(', '))}\n`)
+    }
     const cwd = ctx.fs.processPath(await ctx.fs.resolve('.'))
     const handle = await openSession(ctx, cwd, options.resume, options.model, signal)
     if (interactive) {
@@ -147,7 +156,7 @@ export function apply(ctx: Context, config: Config): void {
     const lifetime = new AbortController()
     let running: Promise<void> | undefined
     const stop = ready.onReady(() => {
-      running = run(ctx, config, lifetime.signal).then(code => {
+      running = run(ctx, config, lifetime.signal).then((code) => {
         if (!lifetime.signal.aborted) exit(code)
       }, (error: unknown) => {
         if (lifetime.signal.aborted) return

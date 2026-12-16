@@ -118,6 +118,11 @@ Usage
 Without a prompt, start a terminal session or read piped input.
 A prompt or pipe runs once. Approval requests fail closed.
 
+Credentials
+  For the DeepSeek API, set DEEPSEEK_API_KEY in ~/.dsh/.env
+  (or $DSH_HOME/.env if configured) and restart the CLI.
+  Keep the file private. Never paste a key into the prompt.
+
 Options
   --cwd <directory>       Run in a project directory
   --resume [session-id]   Reopen a session (default: last in this project)

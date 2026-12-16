@@ -266,15 +266,15 @@ export function wantsJson(argv: readonly string[]): boolean {
 export function terminalWorkspace(argv: readonly string[]): { cwd: string | undefined; args: string[] } {
   const args: string[] = []
   let cwd: string | undefined
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index]!
+  const remaining = argv.values()
+  for (const arg of remaining) {
     if (arg === '--') {
-      args.push(...argv.slice(index))
+      args.push(arg, ...remaining)
       break
     }
     if (arg === '--cwd' || arg.startsWith('--cwd=')) {
       if (cwd !== undefined) throw new Error('Use --cwd only once')
-      cwd = arg === '--cwd' ? argv[++index] : arg.slice('--cwd='.length)
+      cwd = arg === '--cwd' ? remaining.next().value : arg.slice('--cwd='.length)
       if (!cwd || (arg === '--cwd' && cwd.startsWith('-'))) throw new Error('Specify a directory after --cwd')
     } else {
       args.push(arg)

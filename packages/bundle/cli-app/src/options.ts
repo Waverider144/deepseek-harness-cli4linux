@@ -1,6 +1,7 @@
 /** Terminal-only options and UTF-8 pipe input. The launcher selects the workspace before loading .env. */
 import { addAbortSignal } from 'node:stream'
 import { text } from 'node:stream/consumers'
+import { isatty } from 'node:tty'
 import { parseArgs } from 'node:util'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { Config } from './index.ts'
@@ -22,6 +23,11 @@ Usage
 Without a prompt, start a terminal session or read piped input.
 A prompt or pipe runs once. Approval requests fail closed.
 
+Credentials
+  For the DeepSeek API, set DEEPSEEK_API_KEY in ~/.dsh/.env
+  (or $DSH_HOME/.env if configured) and restart the CLI.
+  Keep the file private. Never paste a key into the prompt.
+
 Options
   --cwd <directory>       Run in a project directory
   --resume [session-id]   Reopen a session (default: last in this project)
@@ -41,12 +47,27 @@ Examples
 Type /help in the terminal. End a line with \\ to continue it.
 `
 
+const flags = {
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'V' },
+  model: { type: 'string' },
+  resume: { type: 'string' },
+  json: { type: 'boolean' },
+  verbose: { type: 'boolean' },
+  'no-color': { type: 'boolean' },
+} as const
+
+type ParsedOptions = ReturnType<typeof parseArgs<{ options: typeof flags }>>['values'] & {
+  prompt: string | undefined
+  color: boolean
+}
+
 /**
  * Parse an optional resume id without consuming a following option or a protected prompt.
  * @param args - Launcher arguments after workspace selection.
  * @returns Validated flags and optional prompt.
  */
-export function parseOptions(args: readonly string[]) {
+export function parseOptions(args: readonly string[]): ParsedOptions {
   const argv = [...args]
   const end = argv.indexOf('--')
   const resume = argv.indexOf('--resume')
@@ -55,16 +76,7 @@ export function parseOptions(args: readonly string[]) {
     argv[resume] = '--resume='
   }
   const { values, positionals, tokens } = parseArgs({
-    args: argv, allowPositionals: true, tokens: true,
-    options: {
-      help: { type: 'boolean', short: 'h' },
-      version: { type: 'boolean', short: 'V' },
-      model: { type: 'string' },
-      resume: { type: 'string' },
-      json: { type: 'boolean' },
-      verbose: { type: 'boolean' },
-      'no-color': { type: 'boolean' },
-    },
+    args: argv, allowPositionals: true, tokens: true, options: flags,
   })
   for (const name of ['resume', 'model']) {
     if (tokens.filter(token => token.kind === 'option' && token.name === name).length > 1) {
@@ -77,12 +89,12 @@ export function parseOptions(args: readonly string[]) {
   }
   return {
     ...values, prompt: positionals.length ? positionals.join(' ') : undefined,
-    color: !values['no-color'] && process.env.NO_COLOR === undefined && !!process.stderr.isTTY && process.env.TERM !== 'dumb',
+    color: !values['no-color'] && process.env.NO_COLOR === undefined && isatty(process.stderr.fd) && process.env.TERM !== 'dumb',
   }
 }
 
 /** Parsed terminal command. */
-export type Options = ReturnType<typeof parseOptions> & Config
+export type Options = ParsedOptions & Config
 
 /**
  * Read stdin only when redirected, preserving line breaks and split UTF-8 characters.

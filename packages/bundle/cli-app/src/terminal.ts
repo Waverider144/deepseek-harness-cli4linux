@@ -55,7 +55,7 @@ export class Terminal {
       history: this.history, historySize: options.historySize, removeHistoryDuplicates: true,
       completer: line => this.answering ? [[], line] : complete(line, this.current.signal),
     })
-    this.lines.on('history', lines => {
+    this.lines.on('history', (lines) => {
       const first = lines[0]
       if (first && (this.answering || redact(first) !== first)) lines.shift()
     })
@@ -93,6 +93,7 @@ export class Terminal {
     return this.options.color ? `\x1b[1;36m${text}\x1b[0m` : text
   }
 
+  /** Whether the terminal input has closed and pending prompts have been cancelled. */
   get closed(): boolean {
     return this.lifetime.signal.aborted
   }
@@ -118,7 +119,7 @@ export class Terminal {
     try {
       while (!signal.aborted) {
         const first = await this.lines.question(this.accent(text ? '… ' : '› '), { signal })
-        if (signal.aborted) return undefined
+        signal.throwIfAborted()
         const lines = [first, ...pasted.splice(0)]
         for (const [index, line] of lines.entries()) {
           const continued = line.endsWith('\\')
@@ -144,16 +145,17 @@ export class Terminal {
    */
   approve(description: string, signal: AbortSignal): Promise<ApprovalOutcome> {
     const answer = this.pending.then(async (): Promise<ApprovalOutcome> => {
-      if (signal.aborted || this.closed) return 'cancelled'
+      const cancelled = (): boolean => signal.aborted || this.closed
+      if (cancelled()) return 'cancelled'
       this.discardDraft()
       const previous = this.history.splice(0)
       this.answering = true
       try {
         const response = await this.lines.question(`${description}\nAllow once? [y/N] `, { signal })
-        if (signal.aborted) return 'cancelled'
+        if (cancelled()) return 'cancelled'
         return /^(y|yes)$/iu.test(response.trim()) ? 'allowed-once' : 'rejected'
       } catch (error) {
-        if (signal.aborted) return 'cancelled'
+        if (cancelled()) return 'cancelled'
         throw error
       } finally {
         this.answering = false

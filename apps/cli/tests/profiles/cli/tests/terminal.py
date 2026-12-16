@@ -59,7 +59,10 @@ def interrupted(json_output):
 
 
 def batch():
-    assert "dsh cli" in run("--help").stdout
+    help_result = run("--help")
+    assert "dsh cli" in help_result.stdout
+    assert "DEEPSEEK_API_KEY" in help_result.stdout and "~/.dsh/.env" in help_result.stdout
+    assert "did not activate" not in help_result.stderr, help_result.stderr
     version = run("--version").stdout.strip()
     assert version and json.loads(run("--version", "--json").stdout)["text"].strip() == version
     assert run("--", "--cwd", "absent", "--json").stdout.endswith("--cwd absent --json\n")
@@ -82,7 +85,8 @@ def batch():
     assert task("--cwd", untrusted, "files", code=2)["error"]
     assert not (untrusted / "example.txt").exists()
     assert task("--resume", "absent", "task", code=2)["error"]
-    assert "DEEPSEEK_API_KEY" in task("credential", code=2)["error"]
+    missing = task("credential", code=2)["error"]
+    assert "DEEPSEEK_API_KEY" in missing and "~/.dsh/.env" in missing, missing
     assert "connection reset" in task("failure", code=1)["error"]
     private = run("--json", "--verbose", "redact", code=2)
     assert "fixture-private-value" not in private.stderr + private.stdout
@@ -123,6 +127,14 @@ def batch():
     assert "example.txt" in project and "秋天" in project and "?? example.txt" in project, project
     assert "TEST_RUN_OK" in project and (workspace / "test-ran.txt").read_text() == "passed", project
     assert "offline child finished" in task("delegate")["text"]
+    server = Path(__file__).resolve().parents[6] / "packages/mcp/mcp-client/tests/fixture-server.ts"
+    mcp = root / "mcp.yml"
+    mcp.write_text(
+        "- id: mcp-manager\n  config:\n    servers:\n      fixture:\n        transport: stdio\n"
+        f"        command: {json.dumps(command[0])}\n        args: [{json.dumps(str(server))}]\n"
+    )
+    greeting = run("--patch", mcp, "--json", "--verbose", "mcp")
+    assert "mcp__fixture__greet" in greeting.stderr and "Hello, 松树!" in json.loads(greeting.stdout)["text"], greeting
     interrupted(False)
     interrupted(True)
 

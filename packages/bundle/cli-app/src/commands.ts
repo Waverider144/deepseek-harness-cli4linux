@@ -16,7 +16,7 @@ export const COMMANDS = {
   '/sessions': 'List CLI sessions here, newest first',
   '/resume': '[id]  Open a saved session',
   '/model': '[[provider:]id]  Show or change the model',
-  '/status': 'Show workspace, session, model and permissions',
+  '/status': 'Show workspace, session, model, permissions and MCP connections',
   '/usage': 'Show provider-reported session tokens',
   '/compact': 'Summarize older context via the configured model',
   '/clear': 'Clear the screen, keeping the session',
@@ -56,6 +56,9 @@ export function status(ctx: Context, agent: Agent): void {
   process.stderr.write(`Workspace    ${diagnostic(ctx.workingDirectory.get(agent.session))}\n`
     + `Model        ${diagnostic(provider)}:${diagnostic(model)}\n`
     + `Permissions  ${diagnostic(permission)}\nSession      ${diagnostic(agent.id)}\n`)
+  for (const server of ctx.get('mcpManager')?.list() ?? []) {
+    process.stderr.write(`MCP          ${diagnostic(server.name)} · ${server.status.state}\n`)
+  }
 }
 
 type Action = { kind: 'exit' | 'stay' } | { kind: 'open'; resume: string | undefined }

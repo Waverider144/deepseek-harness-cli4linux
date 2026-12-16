@@ -51,7 +51,9 @@ export interface Result {
  * @param terminal - Approval channel, absent for unattended runs.
  * @returns The final answer after Session flush.
  */
-export async function submit(ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, options: Options, terminal?: Terminal): Promise<Result> {
+export async function submit(
+  ctx: Context, agent: Agent, prompt: string, signal: AbortSignal, options: Options, terminal?: Terminal,
+): Promise<Result> {
   const tree = ctx.get('subagents')
   const owns = (subject: Agent): boolean => subject === agent || tree?.rootOf(subject) === agent
   const cancel = (): void => {
@@ -63,7 +65,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
   signal.addEventListener('abort', cancel, { once: true })
 
   const calls = new Map<string, SessionEvent<'tool/call'>['data']>()
-  let denied = false
+  const approval = { denied: false }
   let text = ''
   let streamed = ''
   let reason: SessionEvent<'turn/end'>['data']['reason'] | undefined
@@ -86,7 +88,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
     if (!terminal && event.type === 'approval/decided' && event.data.outcome !== 'allowed-once') {
       const subject = ctx.agents.get(session.id)
       if (subject && owns(subject)) {
-        denied = true
+        approval.denied = true
         // Let the decision commit before cancelling retries and descendant work.
         queueMicrotask(cancel)
       }
@@ -135,7 +137,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
   const stopAsks = ctx.on('approval/request', async (request, next) => {
     if (!owns(request.agent)) return next()
     if (!terminal) {
-      denied = true
+      approval.denied = true
       return 'rejected'
     }
     const control = request.signal ? AbortSignal.any([signal, request.signal]) : signal
@@ -167,7 +169,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
     await ctx.sessions.flush(agent.session)
     if (failure) throw failure.error
     if (signal.aborted) return { code: 130, text, error: 'Interrupted' }
-    if (denied) return { code: 1, text, error: 'Approval required. Run dsh cli interactively to review the request.' }
+    if (approval.denied) return { code: 1, text, error: 'Approval required. Run dsh cli interactively to review the request.' }
     if (reason?.kind === 'completed') return { code: 0, text }
     if (reason?.kind === 'error') {
       const { code, message } = reason.error
@@ -175,7 +177,10 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
         'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH', 'NO_CREDENTIAL_STORE', 'ACCOUNT_SIGN_IN_REQUIRED',
         'ACCOUNT_TOKEN_INVALID', 'NO_ADAPTER', 'INVALID_CONFIG', 'MODEL_UNSUPPORTED', 'UNKNOWN_MODEL',
       ].includes(code)
-      return { code: config ? 2 : 1, text, error: diagnostic(`${code} · ${message}`) }
+      const hint = code === 'MISSING_CREDENTIAL'
+        ? ' For credentials supplied by environment variable, edit ~/.dsh/.env (or $DSH_HOME/.env) and restart the CLI.'
+        : ''
+      return { code: config ? 2 : 1, text, error: diagnostic(`${code} · ${message}${hint}`) }
     }
     return { code: 1, text, error: `Turn ended · ${reason?.kind ?? 'no result'}` }
   } finally {
