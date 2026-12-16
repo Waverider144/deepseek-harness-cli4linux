@@ -30,17 +30,28 @@ def task(*args, **kwargs):
     return response
 
 
-def interrupted():
+def interrupted(json_output):
+    flags = ["--json", "--verbose"] if json_output else []
     with subprocess.Popen(
-        [*command, "wait"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        [*command, *flags, "wait"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, cwd=workspace, env=env,
     ) as process:
         try:
-            assert select.select([process.stdout], [], [], 30)[0], "no output before interrupt"
-            assert process.stdout.read(len(b"interruptible")) == b"interruptible"
+            stream = process.stderr if json_output else process.stdout
+            marker = b"Session      cli-" if json_output else b"interruptible"
+            observed = b""
+            deadline = time.monotonic() + 30
+            while marker not in observed:
+                assert select.select([stream], [], [], max(0, deadline - time.monotonic()))[0], observed
+                chunk = os.read(stream.fileno(), 8192)
+                assert chunk, observed
+                observed += chunk
             process.send_signal(signal.SIGINT)
-            _, stderr = process.communicate(timeout=15)
-            assert process.returncode == 130, (process.returncode, stderr)
+            stdout, stderr = process.communicate(timeout=15)
+            assert process.returncode == 130 and b"closed handle" not in stderr, (process.returncode, stderr)
+            if json_output:
+                response = json.loads(stdout)
+                assert response["code"] == 130 and response["error"] == "Interrupted", response
         finally:
             if process.poll() is None:
                 process.kill()
@@ -53,6 +64,10 @@ def batch():
     assert run("--", "--cwd", "absent", "--json").stdout.endswith("--cwd absent --json\n")
     assert task("--", "--model", "unknown")["text"].endswith("--model unknown")
     assert task("--cwd=.", "here")["code"] == 0
+    broken = workspace / "invalid.yml"
+    broken.write_text("- id: cli-app\n  config:\n    historySize: invalid\n")
+    startup = run("--patch", str(broken), "--json", "skip", code=2)
+    assert "cli-app" in json.loads(startup.stdout)["error"]
     assert "prompt" in task(code=2)["error"]
     assert "--unknown" in task("--unknown", code=2)["error"]
     assert task("--model", "wrong:unknown", "task", code=2)["error"]
@@ -77,18 +92,34 @@ def batch():
     exact = task("--resume", first["sessionId"], "recall")
     assert exact["text"] == "remembered"
     assert task("--cwd", "..", "--resume", first["sessionId"], "recall", code=2)["error"]
-    result = task("--cwd", workspace.name, "files", cwd=workspace.parent)
+    files = run("--json", "--verbose", "--cwd", workspace.name, "files", cwd=workspace.parent)
+    result = json.loads(files.stdout)
+    assert "- 春天" in files.stderr and "+ 秋天" in files.stderr and "exit 0" in files.stderr, files
     assert str(workspace) in result["text"] and "春天" in result["text"] and "秋天" in result["text"], result
     assert (workspace / "example.txt").read_text() == "秋天"
     assert not (workspace.parent / "example.txt").exists()
-    interrupted()
+    subprocess.run(["git", "init", "--quiet"], check=True, cwd=workspace, env=env, timeout=10)
+    (workspace / "check.cjs").write_text(
+        "const fs = require('node:fs')\n"
+        "require('node:test')('check the edit', () => {\n"
+        "  require('node:assert/strict').equal(fs.readFileSync('example.txt', 'utf8'), '秋天')\n"
+        "  fs.writeFileSync('test-ran.txt', 'passed')\n"
+        "})\n"
+    )
+    project = task("project")["text"]
+    assert "example.txt" in project and "秋天" in project and "?? example.txt" in project, project
+    assert "TEST_RUN_OK" in project and (workspace / "test-ran.txt").read_text() == "passed", project
+    assert "offline child finished" in task("delegate")["text"]
+    interrupted(False)
+    interrupted(True)
 
 
-def interactive():
+def interactive(resume=False):
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(workspace)
-        os.execvpe(command[0], [*command, "--no-color"], env)
+        flags = ["--resume"] if resume else ["--no-color"]
+        os.execvpe(command[0], [*command, *flags], env)
     pending = b""
     deadline = time.monotonic() + 60
 
@@ -118,9 +149,7 @@ def interactive():
         send(text + "\n")
         return prompt()
 
-    reaped = False
-    try:
-        assert "DeepSeek Harness CLI" in prompt()
+    def exercise():
         assert "Reply" not in line("")
         assert "/compact" in line("/help")
         assert "No compactable history" in line("/compact")
@@ -164,7 +193,33 @@ def interactive():
                 assert "granted" in output and path.read_text() == "approved"
             else:
                 assert not path.exists()
-        send("\x04")
+        send("/stat")
+        until("/stat")
+        send("\t")
+        until("us")
+        assert "Workspace" in line("")
+        (workspace / "唯一文件.txt").touch()
+        send("inspect @唯")
+        until("@唯")
+        send("\t")
+        until("一文件.txt")
+        assert "inspect @唯一文件.txt" in line("")
+        send("first\\\nsecond\n")
+        assert "Reply test-model · first\r\nsecond" in prompt()
+        assert "Reply" in line("stored prompt")
+
+    reaped = False
+    try:
+        welcome = prompt()
+        assert "DeepSeek Harness CLI" in welcome and "\x1b[1;36m" not in welcome
+        if resume:
+            send("\033[A")
+            until("stored prompt")
+            assert "Reply" in line("")
+            send("/quit\n")
+        else:
+            exercise()
+            send("\x04")
         while time.monotonic() < deadline:
             child, status = os.waitpid(pid, os.WNOHANG)
             if child:
@@ -177,7 +232,7 @@ def interactive():
                 except OSError as error:
                     if error.errno != errno.EIO:
                         raise
-        raise AssertionError("Ctrl+D did not terminate the CLI")
+        raise AssertionError("Terminal did not exit")
     finally:
         os.close(fd)
         if not reaped:
@@ -186,6 +241,7 @@ def interactive():
 
 
 if not __debug__:
+
     raise RuntimeError("Run terminal acceptance tests without Python optimization")
 
 command = sys.argv[1:]
@@ -198,4 +254,5 @@ with tempfile.TemporaryDirectory(prefix="dsh-terminal-") as temp:
     env.pop("DEEPSEEK_API_KEY", None)
     batch()
     interactive()
+    interactive(resume=True)
     print("Terminal profile passed")

@@ -1,6 +1,9 @@
 /** Terminal-only options and UTF-8 pipe input. The launcher selects the workspace before loading .env. */
+import { addAbortSignal } from 'node:stream'
+import { text } from 'node:stream/consumers'
 import { parseArgs } from 'node:util'
 import { HarnessError } from '@deepseek-ai/dsh-error'
+import type { Config } from './index.ts'
 
 /** Argument and local configuration failures use exit status 2. */
 export class UsageError extends HarnessError {
@@ -79,18 +82,17 @@ export function parseOptions(args: readonly string[]) {
 }
 
 /** Parsed terminal command. */
-export type Options = ReturnType<typeof parseOptions>
+export type Options = ReturnType<typeof parseOptions> & Config
 
 /**
  * Read stdin only when redirected, preserving line breaks and split UTF-8 characters.
  * @param prompt - Optional task preceding piped context.
+ * @param signal - Profile shutdown while the pipe is still open.
  * @returns One user message, or an empty string when no task was supplied.
  */
-export async function taskInput(prompt: string): Promise<string> {
+export async function taskInput(prompt: string, signal: AbortSignal): Promise<string> {
   if (process.stdin.isTTY) return prompt
-  const chunks: Buffer[] = []
-  for await (const chunk of process.stdin as AsyncIterable<Buffer>) chunks.push(chunk)
-  const input = Buffer.concat(chunks).toString('utf8')
+  const input = await text(addAbortSignal(signal, process.stdin))
   if (!input || !prompt) return prompt || input
   return `${prompt}\n\n${input}`
 }

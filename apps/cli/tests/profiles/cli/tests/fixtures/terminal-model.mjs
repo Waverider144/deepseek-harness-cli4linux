@@ -22,7 +22,7 @@ class TerminalModel extends LlmAdapter {
 
   async * stream({ messages, signal, model }) {
     const index = messages.findLastIndex(message => message.role === 'user' && message.source.kind === 'user')
-    const prompt = content(messages[index])
+    const prompt = index >= 0 ? content(messages[index]) : ''
     const results = messages.slice(index + 1).filter(message => message.role === 'tool')
     let text = `Reply ${model} · ${prompt}`
     if (prompt === 'recall') text = messages.slice(0, index).some(message =>
@@ -30,6 +30,24 @@ class TerminalModel extends LlmAdapter {
     if (prompt === 'failure') throw new LlmError('offline connection reset', 'SERVER')
     if (prompt === 'redact') throw new LlmError('Authorization: Bearer fixture-private-value', 'AUTH')
     if (prompt === 'credential') throw new LlmError('Set DEEPSEEK_API_KEY in your environment', 'MISSING_CREDENTIAL')
+    if (messages.some(item => item.source.kind === 'agent-message' && content(item).includes('inspect-fixture-child'))) {
+      text = 'offline child finished'
+    }
+    if (prompt === 'delegate') {
+      if (!results.length) return yield * tool('subagent', { description: 'Inspect fixture child', prompt: 'inspect-fixture-child' })
+      const notice = messages.slice(index + 1).find(item => item.source.kind === 'subagent-settled')
+      if (!notice && results.length === 1 && !results[0].isError) return yield * tool('wait_agent', { timeout_ms: 10000 })
+      text = notice ? content(notice) : results.map(content).join('\n')
+    }
+    if (prompt === 'project') {
+      if (!results.length) return yield * tool('glob', { pattern: '*.txt' })
+      if (results.length === 1) return yield * tool('grep', { pattern: '秋天', include: '*.txt' })
+      if (results.length === 2) return yield * tool('bash', {
+        command: 'git status --short -- example.txt && node --test check.cjs && echo TEST_RUN_OK',
+        description: 'Check the temporary repository and run its tests',
+      })
+      text = results.map(content).join('\n')
+    }
     if (prompt === 'files') {
       if (!results.length) return yield * tool('write', { file_path: 'example.txt', content: '春天' })
       if (results.length === 1) return yield * tool('read', { file_path: 'example.txt' })

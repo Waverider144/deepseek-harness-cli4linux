@@ -9,7 +9,8 @@ import { chooseModel, selection, sessions } from './sessions.ts'
 import { diagnostic, printable } from './terminal.ts'
 import { UsageError } from './options.ts'
 
-const COMMANDS = {
+/** Commands available for help and Tab completion. */
+export const COMMANDS = {
   '/help': 'Show commands',
   '/new': 'Start a new session in this workspace',
   '/sessions': 'List CLI sessions here, newest first',
@@ -79,7 +80,7 @@ export async function command(ctx: Context, agent: Agent, text: string, cwd: str
       return { kind: 'exit' }
     case '/help':
       for (const [key, description] of Object.entries(COMMANDS)) process.stderr.write(`${key.padEnd(12)}${description}\n`)
-      process.stderr.write('End a line with \\ to continue · Ctrl+C to interrupt · Ctrl+D to exit\n')
+      process.stderr.write('Tab completes commands and paths · \\ continues a line · Ctrl+C interrupts · Ctrl+D exits\n')
       break
     case '/clear':
       process.stderr.write('\x1b[2J\x1b[H')

@@ -5,6 +5,8 @@ import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import type {} from '@deepseek-ai/dsh-fs'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
+import z from '@deepseek-ai/schemastery'
+import { complete, history } from './input.ts'
 import { command, status, usage, usageLine } from './commands.ts'
 import { HELP, parseOptions, taskInput, UsageError, type Options } from './options.ts'
 import { openSession, releaseSession } from './sessions.ts'
@@ -14,9 +16,23 @@ import { submit, type Result } from './turn.ts'
 /** Loader entry for the native terminal app. */
 export const name = 'cli-app'
 
+/** Terminal preferences in the cli-app patch. */
+export interface Config {
+  /** Maximum single-line prompts to recall on this Session. */
+  historySize: number
+  /** Maximum lines in an applied change preview. */
+  diffLines: number
+}
+
+/** Zero disables the corresponding display feature. */
+export const Config: z<Config> = z.object({
+  historySize: z.number().step(1).min(0).max(10_000).default(30),
+  diffLines: z.number().step(1).min(0).max(1_000).default(12),
+})
+
 /** Runtime services used by every invocation. */
 export const inject = [
-  'cmdlineArgs', 'agents', 'agentDefaultModel', 'sessions', 'fs', 'approval', 'llm',
+  'cmdlineArgs', 'agents', 'agentDefaultModel', 'sessions', 'fs', 'approval', 'llm', 'tools',
   'agentPresets', 'sessionQuery', 'sessionProjections', 'workingDirectory', 'sandboxPolicy', 'commands',
 ]
 
@@ -28,11 +44,12 @@ function report(result: Result, json: boolean): number {
 
 async function interact(ctx: Context, options: Options, cwd: string, initial: AgentHandle, signal: AbortSignal): Promise<void> {
   let handle = initial
-  const terminal = new Terminal(options.color)
+  const terminal = new Terminal(options, (line, signal) => complete(ctx, line, signal))
   const close = (): void => terminal.close()
   signal.addEventListener('abort', close, { once: true })
   try {
     process.stderr.write(terminal.accent('DeepSeek Harness CLI') + '  ·  /help for commands\n')
+    terminal.replaceHistory(await history(handle.agent.session, options.historySize))
     status(ctx, handle.agent)
     while (!terminal.closed && !signal.aborted) {
       const input = await terminal.read()
@@ -48,6 +65,7 @@ async function interact(ctx: Context, options: Options, cwd: string, initial: Ag
             const previous = handle
             handle = next
             await releaseSession(ctx, previous)
+            terminal.replaceHistory(await history(next.agent.session, options.historySize))
             status(ctx, next.agent)
           }
           continue
@@ -62,15 +80,15 @@ async function interact(ctx: Context, options: Options, cwd: string, initial: Ag
   } finally {
     signal.removeEventListener('abort', close)
     terminal.close()
-    await releaseSession(ctx, handle)
+    if (!signal.aborted) await releaseSession(ctx, handle)
   }
 }
 
-async function run(ctx: Context, signal: AbortSignal): Promise<number> {
+async function run(ctx: Context, config: Config, signal: AbortSignal): Promise<number> {
   const args = ctx.get('cmdlineArgs')!.get()
   let options: Options
   try {
-    options = parseOptions(args)
+    options = { ...parseOptions(args), ...config }
   } catch (error) {
     const end = args.indexOf('--')
     const flags = end < 0 ? args : args.slice(0, end)
@@ -85,7 +103,7 @@ async function run(ctx: Context, signal: AbortSignal): Promise<number> {
   }
   try {
     const interactive = !json && options.prompt === undefined && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY
-    const prompt = interactive ? '' : await taskInput(options.prompt ?? '')
+    const prompt = interactive ? '' : await taskInput(options.prompt ?? '', signal)
     if (!interactive && !prompt.trim()) throw new UsageError('Provide a prompt or pipe input. Use dsh cli --help for examples.')
     const cwd = ctx.fs.processPath(await ctx.fs.resolve('.'))
     const handle = await openSession(ctx, cwd, options.resume, options.model, signal)
@@ -98,14 +116,18 @@ async function run(ctx: Context, signal: AbortSignal): Promise<number> {
     try {
       if (options.verbose) status(ctx, agent)
       const response = await submit(ctx, agent, prompt, signal, options)
+      if (signal.aborted) return report({ code: 130, text: response.text, sessionId: agent.id, error: 'Interrupted' }, json)
       const totals = usage(ctx, agent)
       result = { ...response, sessionId: agent.id, usage: totals }
       if (options.verbose) process.stderr.write(usageLine(totals) + '\n')
     } finally {
-      await releaseSession(ctx, handle)
+      // The structural owner drains its own handles on profile shutdown.
+      // Do not flush a persistence writer that the Loader has already closed.
+      if (!signal.aborted) await releaseSession(ctx, handle)
     }
     return report(result, json)
   } catch (error) {
+    if (signal.aborted) return report({ code: 130, text: '', error: 'Interrupted' }, json)
     const missing = error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
     const code = error instanceof UsageError || missing ? 2 : 1
     return report({ code, text: '', error: diagnostic(error) }, json)
@@ -115,8 +137,9 @@ async function run(ctx: Context, signal: AbortSignal): Promise<number> {
 /**
  * Start only after profile startup succeeds and stop input on Cordis disposal.
  * @param ctx - Application context with the launcher's readiness and exit services.
+ * @param config - Validated terminal preferences.
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: Config): void {
   const exit = ctx.get('appExit')
   const ready = ctx.get('appReady')
   if (!exit || !ready) throw new Error('Launch the terminal with dsh cli')
@@ -124,7 +147,7 @@ export function apply(ctx: Context): void {
     const lifetime = new AbortController()
     let running: Promise<void> | undefined
     const stop = ready.onReady(() => {
-      running = run(ctx, lifetime.signal).then(code => {
+      running = run(ctx, config, lifetime.signal).then(code => {
         if (!lifetime.signal.aborted) exit(code)
       }, (error: unknown) => {
         if (lifetime.signal.aborted) return

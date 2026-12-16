@@ -60,6 +60,9 @@
       "path": "../../interaction/permission-presets"
     },
     {
+      "path": "../../core/tools"
+    },
+    {
       "path": "../../llm/token-meter"
     },
     {
@@ -73,6 +76,9 @@
     },
     {
       "path": "../../boot/cmdline"
+    },
+    {
+      "path": "../../../vendor/schemastery"
     }
   ]
 }

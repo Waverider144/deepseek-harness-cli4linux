@@ -564,6 +564,25 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-cli-account -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-cli-app -->
+<a id="deepseek-aidsh-cli-app"></a>
+
+## `@deepseek-ai/dsh-cli-app`
+
+- `inject`: `cmdlineArgs` · `agents` · `agentDefaultModel` · `sessions` · `fs` · `approval` · `llm` · `tools` · `agentPresets` · `sessionQuery` · `sessionProjections` · `workingDirectory` · `sandboxPolicy` · `commands`
+- `source`: [`packages/bundle/cli-app/src/index.ts`](../packages/bundle/cli-app/src/index.ts)
+
+```ts config-catalog
+/** Terminal preferences in the cli-app patch. */
+export interface Config {
+  /** Maximum single-line prompts to recall on this Session. */
+  historySize: number
+  /** Maximum lines in an applied change preview. */
+  diffLines: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-cli-app -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-client-connection -->
 <a id="deepseek-aidsh-client-connection"></a>
 

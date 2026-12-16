@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter'
 import type { Options } from './options.ts'
+import { progress } from './progress.ts'
 import { diagnostic, printable, redact, type Terminal } from './terminal.ts'
 
 /** Display the operation without dumping file contents or other tool parameters. */
@@ -114,11 +115,9 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
       case 'tool/result': {
         if (event.surfaceOp !== 'append') return
         const message = event.data.message
+        const call = calls.get(message.toolCallId)
         calls.delete(message.toolCallId)
-        const summary = message.isError || options.verbose
-          ? diagnostic(extractTextContent(message.content)).slice(0, options.verbose ? 600 : 160)
-          : ''
-        process.stderr.write(`  ${message.isError ? 'Failed' : 'Done'}${summary ? ' · ' + summary : ''}\n`)
+        process.stderr.write(progress(ctx, agent, call, event.data, options, !!terminal))
         return
       }
       case 'turn/end':
@@ -161,6 +160,7 @@ export async function submit(ctx: Context, agent: Agent, prompt: string, signal:
     agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
     for (;;) {
       await agent.whenIdle()
+      if (signal.aborted && !terminal) return { code: 130, text, error: 'Interrupted' }
       const seq = agent.session.seq
       if (!await tree?.waitForTreeWork(agent) && agent.status === 'idle' && agent.session.seq === seq) break
     }

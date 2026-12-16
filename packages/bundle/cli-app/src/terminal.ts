@@ -1,6 +1,8 @@
 /** Line editing and single-use approval prompts share one terminal and one input owner. */
-import { createInterface } from 'node:readline/promises'
+import type { CompleterResult } from 'node:readline'
+import { createInterface, type Interface } from 'node:readline/promises'
 import { stripVTControlCharacters } from 'node:util'
+import type { Options } from './options.ts'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 
 /**
@@ -37,12 +39,26 @@ export function diagnostic(value: unknown): string {
 
 /** Owns raw-mode Ctrl+C, input cancellation and EOF for the lifetime of one REPL. */
 export class Terminal {
-  private readonly lines = createInterface({ input: process.stdin, output: process.stderr, terminal: true })
+  private readonly history: string[] = []
+  private readonly lines: Interface
+  private answering = false
   private readonly lifetime = new AbortController()
   private pending = Promise.resolve()
   private current = new AbortController()
 
-  constructor(private readonly color: boolean) {
+  constructor(
+    private readonly options: Options,
+    complete: (line: string, signal: AbortSignal) => Promise<CompleterResult>,
+  ) {
+    this.lines = createInterface({
+      input: process.stdin, output: process.stderr, terminal: true,
+      history: this.history, historySize: options.historySize, removeHistoryDuplicates: true,
+      completer: line => this.answering ? [[], line] : complete(line, this.current.signal),
+    })
+    this.lines.on('history', lines => {
+      const first = lines[0]
+      if (first && (this.answering || redact(first) !== first)) lines.shift()
+    })
     this.lines.on('SIGINT', () => {
       this.discardDraft()
       process.stderr.write('^C\n')
@@ -52,6 +68,14 @@ export class Terminal {
       this.lifetime.abort()
       this.current.abort()
     })
+  }
+
+  /**
+   * Reset recall when the active Session changes.
+   * @param recent - Safe single-line prompts from that Session.
+   */
+  replaceHistory(recent: readonly string[]): void {
+    this.history.splice(0, this.history.length, ...recent)
   }
 
   private discardDraft(): void {
@@ -66,7 +90,7 @@ export class Terminal {
    * @returns A cyan label when color is enabled.
    */
   accent(text: string): string {
-    return this.color ? `\x1b[1;36m${text}\x1b[0m` : text
+    return this.options.color ? `\x1b[1;36m${text}\x1b[0m` : text
   }
 
   get closed(): boolean {
@@ -86,14 +110,28 @@ export class Terminal {
     this.current = new AbortController()
     const { signal } = this.current
     let text = ''
+    // readline emits extra complete lines from a single paste synchronously,
+    // before the first question's Promise can schedule the next question.
+    const pasted: string[] = []
+    const buffer = (line: string): void => { pasted.push(line) }
+    this.lines.on('line', buffer)
     try {
       while (!signal.aborted) {
-        const line = await this.lines.question(this.accent(text ? '… ' : '› '), { signal })
-        if (!line.endsWith('\\')) return { text: text + line, signal }
-        text += line.slice(0, -1) + '\n'
+        const first = await this.lines.question(this.accent(text ? '… ' : '› '), { signal })
+        if (signal.aborted) return undefined
+        const lines = [first, ...pasted.splice(0)]
+        for (const [index, line] of lines.entries()) {
+          const continued = line.endsWith('\\')
+          text += continued ? line.slice(0, -1) : line
+          if (!continued && index === lines.length - 1 && !this.lines.line) return { text, signal }
+          text += '\n'
+        }
       }
     } catch (error) {
       if (!signal.aborted) throw error
+    } finally {
+      // Never pass pasted lines through to a later approval question.
+      this.lines.off('line', buffer)
     }
     return undefined
   }
@@ -108,6 +146,8 @@ export class Terminal {
     const answer = this.pending.then(async (): Promise<ApprovalOutcome> => {
       if (signal.aborted || this.closed) return 'cancelled'
       this.discardDraft()
+      const previous = this.history.splice(0)
+      this.answering = true
       try {
         const response = await this.lines.question(`${description}\nAllow once? [y/N] `, { signal })
         if (signal.aborted) return 'cancelled'
@@ -115,6 +155,9 @@ export class Terminal {
       } catch (error) {
         if (signal.aborted) return 'cancelled'
         throw error
+      } finally {
+        this.answering = false
+        this.replaceHistory(previous)
       }
     })
     this.pending = answer.then(() => {}, () => {})

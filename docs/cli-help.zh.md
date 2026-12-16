@@ -14,6 +14,7 @@
 - [`dsh`](#dsh)
 - [`dsh plugin`](#dsh-plugin)
 - [`dsh acp`](#dsh-acp)
+- [`dsh cli`](#dsh-cli)
 - [`dsh cua-mcp`](#dsh-cua-mcp)
 - [`dsh headless`](#dsh-headless)
 - [`dsh sdk`](#dsh-sdk)
@@ -54,6 +55,7 @@ Examples:
   dsh web                                   boot the web profile (same as: dsh --profile web)
   dsh rescue --from-default-profile web
                                             recreate rescue from the shipped web template, then boot it
+  dsh cli                                   start a terminal session here
   dsh headless "run the tests"              answer one task, print the result, and exit
   dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
   dsh tui --resume <session>                arguments after the launcher flags reach the app
@@ -99,6 +101,40 @@ Options:
 Example:
   dsh --profile acp     serve ACP until the client disconnects
 
+```
+
+<a id="dsh-cli"></a>
+## `dsh cli`
+
+调用方式: `dsh cli --help`, `dsh --profile cli --help`
+
+```text
+DeepSeek Harness CLI
+
+Usage
+  dsh cli [options] [prompt]
+  deepseek [options] [prompt]
+
+Without a prompt, start a terminal session or read piped input.
+A prompt or pipe runs once. Approval requests fail closed.
+
+Options
+  --cwd <directory>       Run in a project directory
+  --resume [session-id]   Reopen a session (default: last in this project)
+  --model <[provider:]id> Choose a model for this session
+  --json                  Write one JSON result for a single task
+  --verbose               Show session, tool and token details on stderr
+  --no-color              Disable colors (also respects NO_COLOR)
+  -h, --help              Show this help
+  -V, --version           Show the version
+
+Examples
+  deepseek
+  deepseek --resume
+  deepseek --resume -- "Continue the review"
+  git diff | deepseek --json "Review the changes"
+
+Type /help in the terminal. End a line with \ to continue it.
 ```
 
 <a id="dsh-cua-mcp"></a>
