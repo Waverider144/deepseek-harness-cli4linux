@@ -26,10 +26,14 @@ kind: "package-bundle"
 
 安装依赖后运行 `pnpm run build:cli`。用 `scripts/dsh cli` 启动本地构建，或用 `scripts/install-cli.sh --no-build` 创建命令链接。`deepseek` 将参数转发给 `dsh cli`。
 
+安装、命令和故障处理见 [Linux 原生终端](../../../docs/linux-cli.zh.md)。
+
 <a id="terminal-interaction"></a>
 ## 终端交互
 
 行尾输入反斜杠可换行。Ctrl+C 中断本轮，空行按 Ctrl+D 退出。回复写入 stdout，提示和工具进度写入 stderr。每次授权只对当前操作生效。传入提示词时只执行一次任务，并拒绝需要交互审批的请求。
+
+恢复时，`historySize` 从会话中回填最近的单行用户输入，默认 30 条。`diffLines` 限制每次文件工具调用的变更预览，默认 12 行。设为 0 可关闭对应的显示功能。单次任务的 `--json` 输出包含状态、回复以及可用的会话 ID 和累计用量。
 
 <a id="model-experience"></a>
 ## 模型体验

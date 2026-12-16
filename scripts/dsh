@@ -2,6 +2,10 @@
 # Resolve the checkout through either installed symlink, keeping the caller's cwd.
 set -euo pipefail
 root=$(dirname "$(dirname "$(readlink -f -- "$0")")")
+if [[ ! -f "$root/apps/cli/lib/bin.js" ]]; then
+  printf 'CLI build missing. Run pnpm run build:cli in %s.\n' "$root" >&2
+  exit 2
+fi
 if [[ ${0##*/} == deepseek ]]; then
   set -- cli "$@"
 fi

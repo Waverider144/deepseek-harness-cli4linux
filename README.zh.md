@@ -18,6 +18,8 @@ DeepSeek Harness 处于 _开发者预览_ 阶段，正在快速迭代。**未来
 
 ## 运行
 
+本仓库提供 [Linux 原生终端](docs/linux-cli.zh.md)。在仓库根目录执行 `./scripts/install-cli.sh`，即可从任意项目运行 `dsh cli` 或 `deepseek`。
+
 ### 通过 `npm` 运行
 
 安装 `Node.js`，然后运行：

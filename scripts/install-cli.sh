@@ -6,6 +6,12 @@ bin=${DSH_CLI_BIN_DIR:-"$HOME/.local/bin"}
 mode=${1:-install}
 case "$mode" in
   install|--uninstall|--no-build) ;;
+  -h|--help)
+    echo 'Usage: scripts/install-cli.sh [--no-build|--uninstall]'
+    echo 'Install dsh and deepseek in DSH_CLI_BIN_DIR (default ~/.local/bin).'
+    echo 'Use --no-build for an existing build, or --uninstall to remove only links to this checkout.'
+    exit 0
+    ;;
   *) echo 'Usage: scripts/install-cli.sh [--no-build|--uninstall]' >&2; exit 2 ;;
 esac
 if [[ $# -gt 1 || $bin != /* ]]; then
@@ -22,6 +28,13 @@ if [[ $mode == install ]]; then
     fi
     "${manager[@]}" install --frozen-lockfile
     "${manager[@]}" run build:cli
+    # build:cli builds the host addon. Include the official Landlock fallback
+    # when this host also has the static Linux toolchain.
+    if command -v musl-gcc >/dev/null; then
+      "${manager[@]}" exec tsx native/system/scripts/build.ts
+    elif ! command -v bwrap >/dev/null; then
+      echo 'Sandboxed Bash needs usable bubblewrap or the Landlock launcher. See docs/linux-cli.md.' >&2
+    fi
   )
 fi
 if [[ $mode != --uninstall ]]; then

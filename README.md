@@ -16,6 +16,8 @@ Review the [safety notice](SAFETY.md) before running the project.
 
 ## Run
 
+For the [native Linux terminal](docs/linux-cli.md) in this checkout, run `./scripts/install-cli.sh` from the repository root, then start `dsh cli` or `deepseek` in a project.
+
 ### Run from `npm`
 
 Install `Node.js`, then run:

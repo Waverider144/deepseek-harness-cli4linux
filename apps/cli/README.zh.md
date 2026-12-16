@@ -18,11 +18,11 @@
 
 ## 应用参数
 
-启动器只解析自身的 flag，并将其后的所有内容交给已启动的 profile；注入该 profile 的任意应用插件都可以解析这份共享的不可变快照（[`dsh-cmdline`](../../packages/boot/cmdline/README.zh.md)）。启动器无法识别的第一个 token 标志着应用参数的开始：
+启动器将首个未识别的参数及后续内容通过 [`dsh-cmdline`](../../packages/boot/cmdline/README.zh.md) 交给 profile。启动 [Linux 原生终端](../../docs/linux-cli.zh.md) 时，启动器先解析 `--cwd`，让项目环境、工作目录和沙箱使用同一路径。
 
 ```sh
 dsh --profile web --port 8080       # --port belongs to the web app
-dsh --profile tui --resume <id>     # example, assuming the tui profile is installed; --resume belongs to the terminal app
+dsh cli --cwd ./project --resume
 dsh --profile headless "run the tests"
 dsh --profile web --help            # the web app's flags, not the launcher's
 dsh --help                          # the launcher's own help

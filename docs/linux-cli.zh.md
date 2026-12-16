@@ -1,0 +1,161 @@
+# Linux 原生终端
+
+[English](linux-cli.md) | 中文
+
+在项目目录运行 `dsh cli` 或 `deepseek`，即可用自然语言查看代码、修改文件和运行测试。终端保留原生滚动与复制功能，无需桌面环境、浏览器或常驻服务。
+
+## 安装并开始对话
+
+在本仓库根目录安装。准备 Bash、Git、C 编译器、带 Node-API 开发头文件的 Node.js 和 pnpm。版本以 [package.json](../package.json) 为准，当前支持 Node.js 24.22.3 至 24.x 最新版或 26.13.1 及以上版本，使用 pnpm 11.28.5。保留 Node.js 的 TypeScript 类型剥离功能。详见[开发指南](development.zh.md)。
+
+```sh
+node --version
+./scripts/install-cli.sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v dsh
+command -v deepseek
+deepseek --help
+```
+
+安装器用 pnpm 或 Corepack 安装锁定的依赖，构建 Host 端所需产物，并在 `~/.local/bin` 创建指向本仓库 [scripts/dsh](../scripts/dsh) 的软链接。它会跳过同名命令和已有文件。可以重复运行，无需 sudo。仓库和依赖需保留在原位置。若命令冲突，可从任意目录使用本仓库的绝对路径运行 `scripts/dsh cli`。
+
+需要自定义安装目录时，把 `DSH_CLI_BIN_DIR` 设为绝对路径，加入 `PATH`，卸载时传入相同值。只想在检出目录开发时，可以单独执行以下步骤。完整的 `pnpm run build` 也可用于安装。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build:cli
+./scripts/dsh cli --help
+./scripts/install-cli.sh --no-build
+```
+
+### 配置凭据
+
+CLI 沿用 Harness 凭据服务和模型提供商设置。使用官方 API 密钥时，可在 Bash 或 Zsh 中静默读取，让密钥值避开命令历史。已在凭据服务中配置的用户可直接启动。
+
+```sh
+printf 'DEEPSEEK_API_KEY > '
+IFS= read -rs DEEPSEEK_API_KEY
+printf '\n'
+export DEEPSEEK_API_KEY
+```
+
+默认用户目录为 `~/.dsh`，可通过进程环境中的 `DSH_HOME` 指定。启动环境按进程变量、项目 `.env`、用户目录 `.env` 的优先顺序读取。将密钥保存在受保护的用户配置中，避免提交到项目。仅对可信服务设置 `DEEPSEEK_BASE_URL`，可在进程环境或用户目录的 `.env` 中配置。`DSH_*` 变量仅在进程环境中设置。详见[启动环境](../packages/boot/app-boot/README.zh.md)。
+
+### 在项目中工作
+
+切换到项目目录，运行 `deepseek`。首页显示工作目录、模型、权限和会话 ID。先输入“分析这个项目的入口”，再输入“为刚才提到的模块运行测试”。同一会话中的追问会保留上下文。远程登录时分配伪终端，例如 `ssh -t host`，并使用 UTF-8 环境。
+
+```sh
+dsh cli
+deepseek
+deepseek --cwd "$HOME/project"
+deepseek --resume
+deepseek --resume "$SESSION_ID"
+```
+
+按 Enter 提交，行尾输入 `\` 再按 Enter 继续下一行。上下键浏览历史，Tab 补全斜杠命令、相对路径和 `@` 后的文件名。补全只插入文字。Ctrl+C 中断当前任务或取消输入，空行按 Ctrl+D 退出。`NO_COLOR=1` 或 `--no-color` 关闭配色。
+
+## 命令速查
+
+| 命令 | 作用 |
+|---|---|
+| `/help` | 列出命令和快捷键。 |
+| `/status` | 查看工作目录、当前模型、权限和会话 ID。 |
+| `/model`、`/model [provider:]id` | 查看提供商或切换模型。省略提供商时沿用当前提供商。 |
+| `/usage` | 查看当前会话累计输入、输出和缓存用量，数值来自模型提供商。 |
+| `/sessions` | 按最近一次用户输入时间列出本目录有对话的 CLI 会话。 |
+| `/resume [id]` | 恢复指定会话。省略 ID 时选择本目录最近的 CLI 会话。 |
+| `/new` | 在当前目录开启新会话，原会话仍保留。 |
+| `/clear` | 清屏，保留当前会话及历史记录。 |
+| `/compact` | 调用官方压缩命令总结较早的上下文，可能消耗模型额度。 |
+| `/exit`、`/quit` | 关闭终端并释放会话。 |
+
+`--resume` 和 `/resume` 只接管工作目录匹配的独立会话。子 Agent、已绑定预设或需要更宽文件权限的会话会被拒绝。恢复后，上箭头可调出会话中最近的单行输入，无需额外的历史文件。`/clear` 和 `/new` 都不会删除会话。把 `/status` 或 JSON 输出中的 ID 赋给示例里的 `SESSION_ID`。
+
+## 单次任务与管道
+
+给出提示词或重定向 stdin 时，CLI 执行一次任务然后退出。它将提示词和管道内容用一个空行分隔。仅在 stdin、stdout、stderr 都连接终端且未指定提示词和 `--json` 时进入交互模式。先检查要发送的文件、日志和差异，其中的内容将进入模型上下文和会话记录。
+
+```sh
+deepseek "分析当前项目架构"
+deepseek "修复编译错误并运行测试"
+git diff | deepseek "审查这些修改"
+cat error.log | deepseek "分析错误原因"
+deepseek --model "$MODEL_ID" "检查测试覆盖范围"
+deepseek --resume -- "继续上次的审查"
+deepseek --verbose --no-color "总结项目" >summary.txt
+git diff | deepseek --json "审查变更" >review.json
+```
+
+`--resume` 后的第一个普通参数会被当作会话 ID。用 `--` 分隔省略 ID 的恢复选项与提示词，也可保护以 `-` 开头的提示词。将 `MODEL_ID` 设为已配置的模型 ID 或 `provider:id`。使用 `--help` 查看全部参数，`--version` 输出 Harness 版本。
+
+普通模式将增量回复写入 stdout。提示、工具进度、审批和错误写入 stderr。`--verbose` 增加工具摘要、变更预览和用量，重定向日志前请检查内容。`--json` 的 stdout 为一个 JSON 对象，包含 `code` 和 `text`，任务建立会话后还可包含 `sessionId` 和累计 `usage`，失败时带 `error`。第三方插件向 stdout 写入额外内容会干扰解析。
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 任务完成，或正常退出终端。 |
+| `1` | 任务执行失败、网络错误或非交互审批被拒绝。 |
+| `2` | 参数、配置、凭据或会话选择有误。 |
+| `130` | 单次任务被 SIGINT 中断。 |
+
+## 权限和插件
+
+默认 `workspace-write` 允许在工作区和沙箱允许的临时目录内写入。**单次任务也能直接执行策略允许的写操作。** 官方机制要求审批时，终端显示操作参数、路径和理由。只在确认安全后输入 `y` 或 `yes` 授权一次，直接回车拒绝。单次任务遇到审批会拒绝并停止。只读检查可使用 `DSH_PERMISSION_MODE=read-only deepseek`。具体执行边界由[本地沙箱](../packages/sandbox/sandbox-local/README.zh.md)决定。
+
+`dsh cli` 加载 [dsh-base](../packages/bundle/base/README.zh.md) 和 [cli-app](../packages/bundle/cli-app/README.zh.md)。Cordis 负责组装插件。终端插件用 Node.js readline 管理输入，把用户消息交给原有 Agent，订阅流式输出和工具事件，使用官方会话存储、审批与用量服务。文件工具提供已应用的差异，Bash 可运行 Git 和测试。子 Agent 和 [MCP](../packages/mcp/mcp-manager/README.zh.md) 能力取决于已启用的插件及服务端配置。
+
+将个性化设置放在 `$DSH_HOME/profiles/cli/cordis.patch.yml`，修改后重新启动。以下示例限制可回填的提示词和变更预览的行数。分别设为 `0` 可关闭对应功能。关闭回填仍会保存官方会话记录。
+
+```yaml
+- id: cli-app
+  config:
+    historySize: 30
+    diffLines: 12
+```
+
+使用 `dsh cli --dump-default-config` 查看内置配置。额外补丁使用 `dsh cli --patch ./extra.yml --cwd "$HOME/project"`，启动器选项应放在应用选项前。补丁路径相对于调用目录，`--cwd` 在读取项目环境和设定沙箱工作区之前生效。
+
+## Shell 补全与排错
+
+在本仓库根目录按所用 Shell 选择一个脚本加载。Zsh 需要已初始化 `compinit`。如需持久启用，可将对应的 `source` 命令改成绝对路径写入自己的 Shell 配置。
+
+```bash
+source scripts/completions/dsh.bash
+```
+
+```zsh
+source scripts/completions/dsh.zsh
+```
+
+| 现象 | 处理方法 |
+|---|---|
+| 找不到 `deepseek` 或版本不符 | 用 `type -a deepseek dsh` 检查 PATH 与同名安装。构建后可直接运行 `./scripts/dsh cli`。 |
+| 缺少凭据或提供商 | 检查环境变量、当前用户目录和 `/model`。避免把密钥粘贴到提示词或日志。 |
+| 恢复失败 | 用 `--cwd` 回到原工作目录，检查 `DSH_HOME` 和 `/sessions`，并关闭占用该会话的其他进程。 |
+| Bash 无法启动沙箱 | 检查 Linux 是否支持可用的 bubblewrap 或 Landlock。安装器发现 `musl-gcc` 时会构建官方 Landlock 启动程序。手动构建可在准备好工具链后运行 `pnpm exec tsx native/system/scripts/build.ts`。 |
+| 原生模块构建失败 | 确认 Node.js 版本、开发头文件和 C 编译器匹配，在目标 Linux 主机重新构建。 |
+| 终端提示需要输入 | 确保分配了 TTY，或显式传入任务和管道内容。 |
+
+## 卸载和维护
+
+在安装时使用的仓库根目录执行卸载。脚本只移除指向此检出目录的链接，保留用户目录、凭据、会话和其他安装。
+
+```sh
+./scripts/install-cli.sh --uninstall
+```
+
+同步官方上游前，确认工作区干净并检查远程地址。若尚无 `upstream`，可运行 `git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git`。在单独的集成分支合并，重点检查 profile 注册、启动器参数、插件接口和锁文件。合并有冲突时先处理冲突，再执行构建和测试。
+
+```sh
+git status --short
+git remote -v
+git fetch upstream master
+git switch -c integrate/linux-cli feat/linux-cli
+git merge upstream/master
+pnpm install --frozen-lockfile
+pnpm run build:cli
+pnpm run test packages/bundle/cli-app/tests apps/cli/tests/args.spec.ts
+pnpm run test:expected apps/cli/tests/profiles/cli
+```
+
+Linux 终端验收使用 Python 3 标准库创建伪终端，通过真实启动器运行离线模型与项目工具。它使用临时项目和用户目录。真实模型的连通性、额度及响应质量需要另行使用有效凭据验证。

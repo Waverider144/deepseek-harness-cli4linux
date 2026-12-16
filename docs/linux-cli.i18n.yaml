@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for linux-cli.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/linux-cli.md
+/native-linux-terminal:
+  en: 9df32f3ad9500069
+  zh: 5186d78fe901c115
+/native-linux-terminal/install-and-start-a-conversation:
+  en: 1eab0bc8286a1c83
+  zh: ebec3c40975b2035
+/native-linux-terminal/install-and-start-a-conversation/configure-credentials:
+  en: bc744ca3e317260a
+  zh: 5d53658d4372ef59
+/native-linux-terminal/install-and-start-a-conversation/work-in-a-project:
+  en: 38943b8978695217
+  zh: 0bb0bdda050d3c7a
+/native-linux-terminal/command-reference:
+  en: 0c3552048b0783a6
+  zh: 4fd45fb594363cdc
+/native-linux-terminal/single-tasks-and-pipes:
+  en: ac1fa0e0819b6e7b
+  zh: afa62479e2835d4f
+/native-linux-terminal/permissions-and-plugins:
+  en: b092888d7861ac37
+  zh: ab5562707ebff7e7
+/native-linux-terminal/shell-completion-and-troubleshooting:
+  en: 07ef049e4ca3482a
+  zh: b52c352eeb75f8d3
+/native-linux-terminal/uninstall-and-maintain:
+  en: 86c886b93b7e01c7
+  zh: c38e9a921501e863

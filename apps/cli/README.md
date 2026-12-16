@@ -18,11 +18,11 @@ The invoking directory is the default workspace root. Shipped profiles listed in
 
 ## App arguments
 
-The launcher parses only its own flags and hands everything after them to the booted profile, where any injected app plugin may parse the shared immutable snapshot ([`dsh-cmdline`](../../packages/boot/cmdline/README.md)). The first token the launcher does not recognize starts the app's arguments:
+The launcher forwards arguments starting at the first unrecognized token to the profile through [`dsh-cmdline`](../../packages/boot/cmdline/README.md). For the [native Linux terminal](../../docs/linux-cli.md), it resolves `--cwd` first so the project environment, working directory and sandbox use the same path.
 
 ```sh
 dsh --profile web --port 8080       # --port belongs to the web app
-dsh --profile tui --resume <id>     # example, assuming the tui profile is installed; --resume belongs to the terminal app
+dsh cli --cwd ./project --resume
 dsh --profile headless "run the tests"
 dsh --profile web --help            # the web app's flags, not the launcher's
 dsh --help                          # the launcher's own help

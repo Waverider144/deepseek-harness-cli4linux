@@ -1,0 +1,161 @@
+# Native Linux terminal
+
+English | [中文](linux-cli.zh.md)
+
+Run `dsh cli` or `deepseek` in a project to explore code, edit files and run tests in natural language. The terminal keeps its native scrollback and copy behavior. No desktop, browser or background server is required.
+
+## Install and start a conversation
+
+Work from the root of this checkout. Install Bash, Git, a C compiler, Node.js with Node-API headers and pnpm. [package.json](../package.json) specifies the supported versions, currently Node.js 24.22.3 through the latest 24.x or 26.13.1 and newer, and pnpm 11.28.5. Keep Node.js TypeScript stripping enabled. See the [development guide](development.md).
+
+```sh
+node --version
+./scripts/install-cli.sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v dsh
+command -v deepseek
+deepseek --help
+```
+
+The installer uses pnpm or Corepack to install locked dependencies, builds the Host artifacts and creates links to [scripts/dsh](../scripts/dsh) under `~/.local/bin`. It skips existing commands and files. You can run it repeatedly without sudo. Keep the checkout and its dependencies in place. If a name is taken, use the absolute path to this checkout's `scripts/dsh cli` from any directory.
+
+To use a different destination, set `DSH_CLI_BIN_DIR` to an absolute directory, add it to `PATH` and supply the same value when uninstalling. For local development, you can run the steps below separately. A full `pnpm run build` also prepares the artifacts for installation.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build:cli
+./scripts/dsh cli --help
+./scripts/install-cli.sh --no-build
+```
+
+### Configure credentials
+
+The CLI uses the Harness credential service and model provider settings. For an official API key, read it silently in Bash or Zsh to keep the value out of command history. Skip this step if the credential service already has your key.
+
+```sh
+printf 'DEEPSEEK_API_KEY > '
+IFS= read -rs DEEPSEEK_API_KEY
+printf '\n'
+export DEEPSEEK_API_KEY
+```
+
+The default user directory is `~/.dsh`. Select another one with `DSH_HOME` in the process environment. The launcher reads environment values in order of precedence from the process, the project's `.env` and the user directory's `.env`. Keep keys in private user configuration and out of the project repository. Set `DEEPSEEK_BASE_URL` only for a trusted service through the process environment or the user directory's `.env`. Set `DSH_*` variables only in the process environment. See [startup environment](../packages/boot/app-boot/README.md).
+
+### Work in a project
+
+Change to the project directory and run `deepseek`. The greeting shows the working directory, model, permissions and session ID. Ask “What are the entry points in this project?” and then “Run the tests for the module you mentioned.” Follow-ups in the same session retain context. Use a UTF-8 environment and allocate a pseudo-terminal for remote login, for example `ssh -t host`.
+
+```sh
+dsh cli
+deepseek
+deepseek --cwd "$HOME/project"
+deepseek --resume
+deepseek --resume "$SESSION_ID"
+```
+
+Press Enter to submit or end a line with `\` and press Enter to continue. The arrow keys recall input. Tab completes slash commands, relative paths and file names after `@`. Completion only inserts text. Ctrl+C interrupts the current task or cancels input. Ctrl+D on an empty line exits. `NO_COLOR=1` or `--no-color` disables colors.
+
+## Command reference
+
+| Command | Action |
+|---|---|
+| `/help` | List commands and shortcuts. |
+| `/status` | Show working directory, model, permissions and session ID. |
+| `/model`, `/model [provider:]id` | List providers or change the model. A bare ID keeps the current provider. |
+| `/usage` | Show cumulative input, output and cache usage reported by the provider for this session. |
+| `/sessions` | List CLI conversations in this directory by most recent human prompt. |
+| `/resume [id]` | Open the specified session or the latest CLI conversation here. |
+| `/new` | Start a session here and keep the previous one. |
+| `/clear` | Clear the screen and keep the session and history. |
+| `/compact` | Run the built-in command to summarize older context. This may use model credits. |
+| `/exit`, `/quit` | Close the terminal and release the session. |
+
+`--resume` and `/resume` adopt standalone sessions in the same working directory. They reject subagents, sessions with an assigned preset and sessions requiring broader file permissions. After resuming, the up arrow recalls recent single-line prompts from the session without an extra history file. Both `/clear` and `/new` preserve stored sessions. Use the ID from `/status` or JSON output as `SESSION_ID` in the examples.
+
+## Single tasks and pipes
+
+A prompt or redirected stdin runs a single task and exits. The CLI separates the prompt from piped content with a blank line. Interactive mode requires stdin, stdout and stderr to be terminals, with no prompt or `--json`. Check files, logs and diffs before submitting them. Their contents enter model context and session records.
+
+```sh
+deepseek "分析当前项目架构"
+deepseek "修复编译错误并运行测试"
+git diff | deepseek "审查这些修改"
+cat error.log | deepseek "分析错误原因"
+deepseek --model "$MODEL_ID" "检查测试覆盖范围"
+deepseek --resume -- "继续上次的审查"
+deepseek --verbose --no-color "总结项目" >summary.txt
+git diff | deepseek --json "审查变更" >review.json
+```
+
+The first ordinary argument after `--resume` is a session ID. Use `--` to separate a prompt from an omitted ID or to protect a prompt starting with `-`. Set `MODEL_ID` to a configured model ID or `provider:id`. Use `--help` for all options and `--version` for the Harness version.
+
+Plain output streams replies to stdout. Prompts, tool progress, approvals and errors go to stderr. `--verbose` adds tool summaries, change previews and usage. Check the contents before redirecting logs. `--json` writes one JSON object to stdout with `code` and `text`. Tasks with a session can also include `sessionId` and cumulative `usage`. Failures include `error`. Additional stdout writes from third-party plugins can interfere with parsing.
+
+| Exit status | Meaning |
+|---|---|
+| `0` | Task complete or normal terminal exit. |
+| `1` | Task failure, network error or rejected unattended approval. |
+| `2` | Invalid arguments, configuration, credentials or session selection. |
+| `130` | SIGINT interrupted a single task. |
+
+## Permissions and plugins
+
+The default `workspace-write` policy permits writes in the workspace and sandbox-approved temporary locations. **Single tasks can also perform permitted writes immediately.** When the Harness asks for approval, the terminal displays the operation arguments, path and reason. Enter `y` or `yes` to grant one operation after reviewing it. Press Enter to reject it. A single task rejects approval requests and stops. Use `DSH_PERMISSION_MODE=read-only deepseek` for a read-only review. See the [local sandbox](../packages/sandbox/sandbox-local/README.md) for enforcement boundaries.
+
+`dsh cli` loads [dsh-base](../packages/bundle/base/README.md) and [cli-app](../packages/bundle/cli-app/README.md). Cordis assembles plugins. The terminal plugin uses Node.js readline, passes user messages to the existing Agent, subscribes to stream and tool events, and uses the Harness session, approval and usage services. File tools supply applied changes. Bash can run Git and tests. Subagents and [MCP](../packages/mcp/mcp-manager/README.md) depend on the enabled plugins and configured servers.
+
+Put personal settings in `$DSH_HOME/profiles/cli/cordis.patch.yml` and restart the terminal after edits. The example limits recalled prompts and lines in a change preview. Set either value to `0` to disable that feature. Session records are still saved when recall is off.
+
+```yaml
+- id: cli-app
+  config:
+    historySize: 30
+    diffLines: 12
+```
+
+Inspect the built-in configuration with `dsh cli --dump-default-config`. To add a patch, put launcher flags before application options as in `dsh cli --patch ./extra.yml --cwd "$HOME/project"`. Patch paths are relative to the invoking directory. `--cwd` takes effect before reading the project environment and establishing the sandbox workspace.
+
+## Shell completion and troubleshooting
+
+Source the script for your shell from the repository root. Initialize `compinit` first in Zsh. For persistent completion, add the matching `source` command with an absolute path to your shell configuration.
+
+```bash
+source scripts/completions/dsh.bash
+```
+
+```zsh
+source scripts/completions/dsh.zsh
+```
+
+| Symptom | Action |
+|---|---|
+| Missing `deepseek` or unexpected version | Check PATH and name conflicts with `type -a deepseek dsh`. Run `./scripts/dsh cli` directly after building. |
+| Missing credentials or provider | Check environment settings, the active user directory and `/model`. Keep keys out of prompts and logs. |
+| Resume fails | Return to the original directory with `--cwd`, check `DSH_HOME` and `/sessions`, and close other processes using that session. |
+| Bash cannot start a sandbox | Check for usable bubblewrap or Landlock on Linux. The installer builds the official Landlock launcher when `musl-gcc` is available. For a manual build, prepare the toolchain and run `pnpm exec tsx native/system/scripts/build.ts`. |
+| Native module build fails | Match the Node.js version, development headers and C compiler, then rebuild on the target Linux host. |
+| The terminal asks for input | Allocate a TTY or provide an explicit prompt or pipe. |
+
+## Uninstall and maintain
+
+Uninstall from the original checkout. The script removes only links to this checkout. It keeps the user directory, credentials, sessions and other installations.
+
+```sh
+./scripts/install-cli.sh --uninstall
+```
+
+Before updating from upstream, check the working tree and remote addresses. If `upstream` is missing, run `git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git`. Merge in a separate integration branch. Review profile registration, launcher flags, plugin APIs and the lockfile. Resolve any merge conflicts before building and testing.
+
+```sh
+git status --short
+git remote -v
+git fetch upstream master
+git switch -c integrate/linux-cli feat/linux-cli
+git merge upstream/master
+pnpm install --frozen-lockfile
+pnpm run build:cli
+pnpm run test packages/bundle/cli-app/tests apps/cli/tests/args.spec.ts
+pnpm run test:expected apps/cli/tests/profiles/cli
+```
+
+Linux acceptance tests use the Python 3 standard library to drive a pseudo-terminal through the real launcher with an offline provider and project tools. They use temporary project and user directories. Live connectivity, credits and response quality need a separate test with valid credentials.
